@@ -1,13 +1,18 @@
 package eu.kanade.tachiyomi.data.sync.service
 
 import android.content.Context
+import android.os.Build
 import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.sync.SyncNotifier
-import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.PUT
-import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.data.sync.fingerprintsFor
+import eu.kanade.tachiyomi.data.sync.fullSyncDue
+import eu.kanade.tachiyomi.data.sync.recordUnappliedMergeAnswer
+import eu.kanade.tachiyomi.data.sync.settingsCoverage
+import eu.kanade.tachiyomi.data.sync.withoutDeletedSourceCategories
+import eu.kanade.tachiyomi.util.system.isPreviewBuildType
+import exh.syDebugVersion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -18,31 +23,55 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.protobuf.ProtoBuf
 import logcat.LogPriority
 import logcat.logcat
-import okhttp3.Headers
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.apache.http.HttpStatus
 import tachiyomi.core.common.i18n.stringResource
+import tachiyomi.domain.history.repository.HistoryRepository
+import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.i18n.MR
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
-import java.util.concurrent.TimeUnit
+import kotlin.time.Clock
 
+/**
+ * SY-specific file
+ */
 class SyncYomiSyncService(
     context: Context,
     json: Json,
     syncPreferences: SyncPreferences,
     private val notifier: SyncNotifier,
 
-    private val protoBuf: ProtoBuf = Injekt.get(),
+    private val protoBuf: ProtoBuf,
+    private val mangaRepository: MangaRepository,
+    private val historyRepository: HistoryRepository,
 ) : SyncService(context, json, syncPreferences) {
 
-    private class SyncYomiException(message: String?) : Exception(message)
+    private val server = syncPreferences.syncServer()
+
+    private val api by lazy {
+        SyncYomiApi(
+            http = RetryingHttp(SyncHttpClient.shared),
+            host = syncPreferences.clientHost.get(),
+            apiKey = syncPreferences.clientAPIKey.get(),
+            deviceId = syncPreferences.uniqueDeviceID(),
+            deviceName = Build.MODEL,
+            appVersion = syncAppVersion(BuildConfig.VERSION_NAME, syDebugVersion.takeIf { isPreviewBuildType }),
+            protoBuf = protoBuf,
+            json = json,
+            extraHeadersEnabled = syncPreferences.clientExtraHeadersEnabled.get(),
+            extraHeaders = syncPreferences.clientExtraHeaders.get(),
+        )
+    }
+
+    private val deletionUpload by lazy {
+        DeletionUpload(api, syncPreferences, mangaRepository, historyRepository, server)
+    }
+
+    private val categoryDeletions = MergeCategoryDeletions(syncPreferences, server)
 
     @Serializable
     private data class SyncEvent(
         val event: SyncEventStatus,
+        @SerialName("device_id")
+        val deviceId: String? = null,
         @SerialName("device_name")
         val deviceName: String? = null,
         val message: String? = null,
@@ -57,35 +86,17 @@ class SyncYomiSyncService(
         SYNC_CANCELLED,
     }
 
-    override suspend fun doSync(syncData: SyncData): Backup? {
+    override suspend fun doSync(syncData: SyncData, full: Boolean, itemsMode: Boolean, knownFields: String?): SyncResult {
         reportSyncEvent(SyncEventStatus.SYNC_STARTED)
 
+        var v2 = false
         try {
-            val (remoteData, etag) = pullSyncData()
-
-            val finalSyncData = if (remoteData != null) {
-                assert(etag.isNotEmpty()) { "ETag should never be empty if remote data is not null" }
-                logcat(LogPriority.DEBUG, "SyncService") {
-                    "Try update remote data with ETag($etag)"
-                }
-                mergeSyncData(syncData, remoteData)
+            v2 = supportsV2()
+            return if (v2) {
+                doSyncV2(syncData, full, itemsMode, knownFields)
             } else {
-                // init or overwrite remote data
-                logcat(LogPriority.DEBUG) {
-                    "Try overwrite remote data with ETag($etag)"
-                }
-                syncData
+                doSyncV1(syncData)
             }
-
-            val success = pushSyncData(finalSyncData, etag)
-
-            if (success) {
-                reportSyncEvent(SyncEventStatus.SYNC_SUCCESS)
-            } else {
-                reportSyncEvent(SyncEventStatus.SYNC_FAILED, "Failed to push sync data")
-            }
-
-            return finalSyncData.backup
         } catch (e: Exception) {
             if (e is CancellationException) {
                 reportSyncEvent(SyncEventStatus.SYNC_CANCELLED, e.message)
@@ -94,29 +105,115 @@ class SyncYomiSyncService(
             logcat(LogPriority.ERROR) { "Error syncing: ${e.message}" }
             notifier.showSyncError(e.message)
             reportSyncEvent(SyncEventStatus.SYNC_ERROR, e.message)
-            return null
+            return SyncResult(null, changed = false, protocolV2 = v2, failure = e)
+        } catch (e: OutOfMemoryError) {
+            logcat(LogPriority.ERROR) { "Out of memory while syncing" }
+            notifier.showSyncError("Not enough memory to sync this library")
+            reportSyncEvent(SyncEventStatus.SYNC_ERROR, "OutOfMemoryError")
+            return SyncResult(null, changed = false, protocolV2 = v2, failure = e)
         }
     }
 
-    private suspend fun pullSyncData(): Pair<SyncData?, String> {
-        val host = syncPreferences.clientHost.get()
-        val apiKey = syncPreferences.clientAPIKey.get()
-        val downloadUrl = "$host/api/sync/content"
+    /**
+     * Protocol v1: download, merge locally, upload the merged library.
+     */
+    private suspend fun doSyncV1(syncData: SyncData): SyncResult {
+        val (remoteData, etag) = pullSyncData()
 
-        val headersBuilder = Headers.Builder().add("X-API-Token", apiKey)
-        val lastETag = syncPreferences.lastSyncEtag.get()
-        if (lastETag != "") {
-            headersBuilder.add("If-None-Match", lastETag)
+        val finalSyncData = if (remoteData != null) {
+            assert(etag.isNotEmpty()) { "ETag should never be empty if remote data is not null" }
+            logcat(LogPriority.DEBUG, "SyncService") {
+                "Try update remote data with ETag($etag)"
+            }
+            mergeSyncData(syncData, remoteData)
+        } else {
+            // init or overwrite remote data
+            logcat(LogPriority.DEBUG) {
+                "Try overwrite remote data with ETag($etag)"
+            }
+            syncData
         }
-        val headers = headersBuilder.build()
 
-        val downloadRequest = GET(
-            url = downloadUrl,
-            headers = headers,
+        val success = pushSyncData(finalSyncData, etag)
+
+        if (success) {
+            reportSyncEvent(SyncEventStatus.SYNC_SUCCESS)
+        } else {
+            reportSyncEvent(SyncEventStatus.SYNC_FAILED, "Failed to push sync data")
+        }
+
+        return SyncResult(finalSyncData.backup, changed = remoteData != null, protocolV2 = false)
+    }
+
+    /**
+     * Protocol v2: the server merges. We upload what changed since the last successful sync (or the whole
+     * library when [full]) and restore whatever the server says we are missing. No local merge.
+     */
+    private suspend fun doSyncV2(syncData: SyncData, full: Boolean, itemsMode: Boolean, knownFields: String?): SyncResult {
+        val backup = syncData.backup ?: return SyncResult(null, changed = false, protocolV2 = true)
+
+        val submittedSourceCategories = if (itemsMode) {
+            syncPreferences.pendingSourceCategoryDeletions().mapTo(mutableSetOf()) { it.uid }
+        } else {
+            emptySet()
+        }
+        deletionUpload.submit(sourceCategoriesAsItems = itemsMode)
+
+        val pendingCategories = categoryDeletions.pending(sourceCategoriesAsItems = itemsMode)
+        val answer = try {
+            api.merge(
+                MergeRequest(
+                    backup = backup.copy(items = withoutDeletedSourceCategories(backup.items, submittedSourceCategories)),
+                    cursor = syncPreferences.syncCursor.get(),
+                    full = full,
+                    deletedCategories = pendingCategories.categoryUids,
+                    deletedSourceCategories = pendingCategories.sourceCategoryUids,
+                    knownFields = knownFields,
+                ),
+            )
+        } catch (e: SyncYomiException) {
+            if (e.code != null) reportSyncEvent(SyncEventStatus.SYNC_FAILED, "Server answered ${e.code}")
+            throw e
+        }
+        val remote = answer.backup
+        val cursor = answer.cursor
+        val changed = answer.changed
+        val fullRequested = answer.fullRequested
+
+        syncPreferences.recordUnappliedMergeAnswer(cursor)
+        // Only drop the uids we actually sent; a category deleted during the request stays pending.
+        categoryDeletions.forget(pendingCategories)
+        if (full) {
+            syncPreferences.lastFullSync.set(Clock.System.now().toEpochMilliseconds())
+        }
+        logcat(LogPriority.DEBUG) { "SyncYomi v2 merge done: cursor=$cursor changed=$changed fullRequested=$fullRequested" }
+
+        reportSyncEvent(SyncEventStatus.SYNC_SUCCESS)
+        return SyncResult(remote, changed = changed, protocolV2 = true, fullRequested = fullRequested)
+    }
+
+    override suspend fun needsFullSync(): Boolean {
+        if (!supportsV2()) return true
+        return fullSyncDue(
+            cursor = syncPreferences.syncCursor.get(),
+            fullRequested = syncPreferences.fullSyncRequested.get(),
+            lastFullSyncMillis = syncPreferences.lastFullSync.get(),
+            settingsRecorded = syncPreferences.syncedSettings().fingerprintsFor(syncPreferences.getSyncSettings().settingsCoverage()) != null,
+            now = Clock.System.now(),
         )
+    }
 
-        val client = OkHttpClient()
-        val response = client.newCall(downloadRequest).await()
+    private val capabilityProbe by lazy { CapabilityProbe(syncPreferences, api::capabilities) }
+
+    /**
+     * Whether the server speaks protocol v2 (`GET /api/sync/v2/capabilities`: 200 means v2, 404 an old server;
+     * anything else is a transient failure and is not cached).
+     */
+    suspend fun supportsV2(): Boolean = capabilityProbe.supportsV2()
+
+    private suspend fun pullSyncData(): Pair<SyncData?, String> {
+        val lastETag = syncPreferences.lastSyncEtag.get()
+        val response = api.pullContent(ifNoneMatch = lastETag)
 
         if (response.code == HttpStatus.SC_NOT_MODIFIED) {
             // not modified
@@ -134,9 +231,7 @@ class SyncYomiSyncService(
             val newETag = response.headers["ETag"]
                 .takeIf { it?.isNotEmpty() == true } ?: throw SyncYomiException("Missing ETag")
 
-            val byteArray = response.body.byteStream().use {
-                return@use it.readBytes()
-            }
+            val byteArray = response.body
 
             return try {
                 val backup = protoBuf.decodeFromByteArray(Backup.serializer(), byteArray)
@@ -150,10 +245,9 @@ class SyncYomiSyncService(
                 Pair(null, "")
             }
         } else {
-            val responseBody = response.body.string()
-            notifier.showSyncError("Failed to download sync data: $responseBody")
-            logcat(LogPriority.ERROR) { "SyncError: $responseBody" }
-            throw SyncYomiException("Failed to download sync data: $responseBody")
+            logcat(LogPriority.ERROR) { "SyncError: ${response.text()}" }
+            notifier.showSyncError("Failed to download sync data: ${response.preview()}")
+            throw SyncYomiException("Failed to download sync data: ${response.preview()}", response.code)
         }
     }
 
@@ -163,37 +257,12 @@ class SyncYomiSyncService(
     private suspend fun pushSyncData(syncData: SyncData, eTag: String): Boolean {
         val backup = syncData.backup ?: return true
 
-        val host = syncPreferences.clientHost.get()
-        val apiKey = syncPreferences.clientAPIKey.get()
-        val uploadUrl = "$host/api/sync/content"
-        val timeout = 30L
-
-        val headersBuilder = Headers.Builder().add("X-API-Token", apiKey)
-        if (eTag.isNotEmpty()) {
-            headersBuilder.add("If-Match", eTag)
-        }
-        val headers = headersBuilder.build()
-
-        // Set timeout to 30 seconds
-        val client = OkHttpClient.Builder()
-            .connectTimeout(timeout, TimeUnit.SECONDS)
-            .readTimeout(timeout, TimeUnit.SECONDS)
-            .writeTimeout(timeout, TimeUnit.SECONDS)
-            .build()
-
-        val byteArray = protoBuf.encodeToByteArray(Backup.serializer(), backup)
-        if (byteArray.isEmpty()) {
+        val body = BackupRequestBody(backup, protoBuf, gzip = true)
+        if (body.metaBytes.isEmpty() && backup.backupManga.isEmpty()) {
             throw IllegalStateException(context.stringResource(MR.strings.empty_backup_error))
         }
-        val body = byteArray.toRequestBody("application/octet-stream".toMediaType())
 
-        val uploadRequest = PUT(
-            url = uploadUrl,
-            headers = headers,
-            body = body,
-        )
-
-        val response = client.newCall(uploadRequest).await()
+        val response = api.pushContent(body, ifMatch = eTag)
 
         if (response.isSuccessful) {
             val newETag = response.headers["ETag"]
@@ -206,9 +275,8 @@ class SyncYomiSyncService(
             logcat(LogPriority.DEBUG) { "SyncYomi sync failed with 412" }
             return false
         } else {
-            val responseBody = response.body.string()
-            notifier.showSyncError("Failed to upload sync data: $responseBody")
-            logcat(LogPriority.ERROR) { "SyncError: $responseBody" }
+            logcat(LogPriority.ERROR) { "SyncError: ${response.text()}" }
+            notifier.showSyncError("Failed to upload sync data: ${response.preview()}")
             return false
         }
     }
@@ -216,30 +284,14 @@ class SyncYomiSyncService(
     private suspend fun reportSyncEvent(event: SyncEventStatus, message: String? = null) {
         withContext(NonCancellable) {
             try {
-                val host = syncPreferences.clientHost.get()
-                val apiKey = syncPreferences.clientAPIKey.get()
-                val url = "$host/api/sync/event"
-
-                val headersBuilder = Headers.Builder().add("X-API-Token", apiKey)
-                val headers = headersBuilder.build()
-
                 val bodyObj = SyncEvent(
                     event = event,
-                    deviceName = android.os.Build.MODEL,
+                    deviceId = syncPreferences.uniqueDeviceID(),
+                    deviceName = Build.MODEL,
                     message = message,
                 )
 
-                val jsonBody = json.encodeToString(SyncEvent.serializer(), bodyObj)
-                val requestBody = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType())
-
-                val request = POST(
-                    url = url,
-                    headers = headers,
-                    body = requestBody,
-                )
-
-                val client = OkHttpClient()
-                client.newCall(request).await().close()
+                api.postEvent(json.encodeToString(SyncEvent.serializer(), bodyObj))
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR) { "Failed to report sync event: ${e.message}" }
             }

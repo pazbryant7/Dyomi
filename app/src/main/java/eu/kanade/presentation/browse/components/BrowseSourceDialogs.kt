@@ -52,6 +52,7 @@ fun RemoveMangaDialog(
     )
 }
 
+// SY -->
 @Composable
 fun SavedSearchDeleteDialog(
     onDismissRequest: () -> Unit,
@@ -80,6 +81,37 @@ fun SavedSearchDeleteDialog(
         },
         text = {
             Text(text = stringResource(SYMR.strings.save_search_delete_message, name))
+        },
+    )
+}
+
+@Composable
+fun SavedSearchUpdateDialog(
+    onDismissRequest: () -> Unit,
+    updateSavedSearch: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    updateSavedSearch()
+                    onDismissRequest()
+                },
+            ) {
+                Text(text = stringResource(MR.strings.action_ok))
+            }
+        },
+        title = {
+            Text(text = stringResource(SYMR.strings.save_search_update))
+        },
+        text = {
+            Text(text = stringResource(SYMR.strings.save_search_update_message))
         },
     )
 }
@@ -133,3 +165,51 @@ fun SavedSearchCreateDialog(
         },
     )
 }
+
+@Composable
+fun SavedSearchRenameDialog(
+    onDismissRequest: () -> Unit,
+    name: String,
+    renameSavedSearch: (String) -> Unit,
+) {
+    var textFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(name))
+    }
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = { Text(text = stringResource(SYMR.strings.save_search_rename)) },
+        text = {
+            OutlinedTextField(
+                value = textFieldValue,
+                onValueChange = { textFieldValue = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = true,
+        ),
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val searchName = textFieldValue.text.trim()
+                    if (searchName.isNotBlank()) {
+                        renameSavedSearch(searchName)
+                        onDismissRequest()
+                    } else {
+                        context.toast(SYMR.strings.save_search_invalid_name)
+                    }
+                },
+            ) {
+                Text(text = stringResource(MR.strings.action_ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
+}
+// SY <--

@@ -1,40 +1,46 @@
 package eu.kanade.tachiyomi.ui.browse.source
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import cafe.adriel.voyager.core.model.rememberScreenModel
-import cafe.adriel.voyager.core.screen.Screen
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import eu.kanade.presentation.browse.SourceCategoriesDialog
 import eu.kanade.presentation.browse.SourceOptionsDialog
 import eu.kanade.presentation.browse.SourcesScreen
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.TabContent
-import eu.kanade.tachiyomi.ui.browse.source.SourcesScreen.SmartSearchConfig
-import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreen
-import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreenModel.Listing
-import eu.kanade.tachiyomi.ui.browse.source.feed.SourceFeedScreen
-import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
-import exh.ui.smartsearch.SmartSearchScreen
+import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import mihon.core.navigation.BrowseSourceRoute
+import mihon.core.navigation.GlobalSearchRoute
+import mihon.core.navigation.LocalNavigator
+import mihon.core.navigation.SmartSearchConfig
+import mihon.core.navigation.SmartSearchRoute
+import mihon.core.navigation.SourceFeedRoute
+import mihon.core.navigation.SourcesFilterRoute
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.rounded.FilterList
+import mihon.icons.materialsymbols.rounded.TravelExplore
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.i18n.stringResource
 
 @Composable
-fun Screen.sourcesTab(
+fun sourcesTab(
+    // SY -->
     smartSearchConfig: SmartSearchConfig? = null,
+    // SY <--
 ): TabContent {
-    val navigator = LocalNavigator.currentOrThrow
-    val screenModel = rememberScreenModel { SourcesScreenModel(smartSearchConfig = smartSearchConfig) }
-    val state by screenModel.state.collectAsState()
+    val navigator = LocalNavigator.current
+    // SY -->
+    val viewModel =
+        assistedMetroViewModel<SourcesViewModel, SourcesViewModel.Factory> {
+            create(smartSearchConfig = smartSearchConfig)
+        }
+    // SY <--
+    val state by viewModel.state.collectAsStateWithLifecycle()
 
     return TabContent(
         // SY -->
@@ -45,8 +51,8 @@ fun Screen.sourcesTab(
         actions = listOf(
             AppBar.Action(
                 title = stringResource(MR.strings.action_global_search),
-                icon = Icons.Outlined.TravelExplore,
-                onClick = { navigator.push(GlobalSearchScreen(smartSearchConfig?.origTitle ?: "")) },
+                icon = MaterialSymbols.Rounded.TravelExplore,
+                onClick = { navigator.push(GlobalSearchRoute(smartSearchConfig?.origTitle ?: "")) },
             ),
         ).let {
             when (smartSearchConfig) {
@@ -54,8 +60,8 @@ fun Screen.sourcesTab(
                     it.plus(
                         AppBar.Action(
                             title = stringResource(MR.strings.action_filter),
-                            icon = Icons.Outlined.FilterList,
-                            onClick = { navigator.push(SourcesFilterScreen()) },
+                            icon = MaterialSymbols.Rounded.FilterList,
+                            onClick = { navigator.push(SourcesFilterRoute) },
                         ),
                     )
                 }
@@ -69,63 +75,75 @@ fun Screen.sourcesTab(
                 contentPadding = contentPadding,
                 onClickItem = { source, listing ->
                     // SY -->
-                    val screen = when {
-                        smartSearchConfig != null -> SmartSearchScreen(source.id, smartSearchConfig)
-                        listing == Listing.Popular && screenModel.useNewSourceNavigation -> SourceFeedScreen(source.id)
-                        else -> BrowseSourceScreen(source.id, listing.query)
+                    val route = when {
+                        smartSearchConfig != null -> SmartSearchRoute(source.id, smartSearchConfig)
+                        listing == Listing.Popular && state.useNewSourceNavigation -> SourceFeedRoute(source.id)
+                        else -> BrowseSourceRoute(source.id, listing.query)
                     }
-                    navigator.push(screen)
+                    navigator.push(route)
                     // SY <--
                 },
-                onClickPin = screenModel::togglePin,
-                onLongClickItem = screenModel::showSourceDialog,
+                onClickPin = viewModel::togglePin,
+                onLongClickItem = viewModel::showSourceDialog,
+                // SY -->
+                onLongClickCategoryHeader = { categoryId ->
+                    navigator.push(GlobalSearchRoute(categoryId = categoryId))
+                },
+                // SY <--
             )
 
+            // SY -->
             when (val dialog = state.dialog) {
-                is SourcesScreenModel.Dialog.SourceLongClick -> {
+                is SourcesViewModel.Dialog.SourceLongClick -> {
                     val source = dialog.source
                     SourceOptionsDialog(
                         source = source,
                         onClickPin = {
-                            screenModel.togglePin(source)
-                            screenModel.closeDialog()
+                            viewModel.togglePin(source)
+                            viewModel.closeDialog()
                         },
                         onClickDisable = {
-                            screenModel.toggleSource(source)
-                            screenModel.closeDialog()
+                            viewModel.toggleSource(source)
+                            viewModel.closeDialog()
                         },
-                        // SY -->
                         onClickSetCategories = {
-                            screenModel.showSourceCategoriesDialog(source)
-                        }.takeIf { state.categories.isNotEmpty() },
+                            viewModel.showSourceCategoriesDialog(source)
+                        },
                         onClickToggleDataSaver = {
-                            screenModel.toggleExcludeFromDataSaver(source)
-                            screenModel.closeDialog()
+                            viewModel.toggleExcludeFromDataSaver(source)
+                            viewModel.closeDialog()
                         }.takeIf { state.dataSaverEnabled },
-                        onDismiss = screenModel::closeDialog,
+                        onDismiss = viewModel::closeDialog,
                     )
                 }
-                is SourcesScreenModel.Dialog.SourceCategories -> {
+                is SourcesViewModel.Dialog.SourceCategories -> {
                     val source = dialog.source
                     SourceCategoriesDialog(
                         source = source,
                         categories = state.categories,
-                        onClickCategories = { categories ->
-                            screenModel.setSourceCategories(source, categories)
-                            screenModel.closeDialog()
+                        currentCategoryIds = state.assignments[source.id] ?: emptySet(),
+                        onCreateCategory = { viewModel.createCategory(it) },
+                        onClickCategories = { categoryIds ->
+                            viewModel.setSourceCategories(source, categoryIds)
+                            viewModel.closeDialog()
                         },
-                        onDismissRequest = screenModel::closeDialog,
+                        onDismissRequest = viewModel::closeDialog,
                     )
                 }
                 null -> Unit
             }
+            // SY <--
 
             val internalErrString = stringResource(MR.strings.internal_error)
+            val invalidCategoryString = stringResource(SYMR.strings.invalid_category_name)
             LaunchedEffect(Unit) {
-                screenModel.events.collectLatest { event ->
+                viewModel.events.collectLatest { event ->
                     when (event) {
-                        SourcesScreenModel.Event.FailedFetchingSources -> {
+                        SourcesViewModel.Event.FailedFetchingSources -> {
                             launch { snackbarHostState.showSnackbar(internalErrString) }
+                        }
+                        SourcesViewModel.Event.InvalidCategoryName -> {
+                            launch { snackbarHostState.showSnackbar(invalidCategoryString) }
                         }
                     }
                 }

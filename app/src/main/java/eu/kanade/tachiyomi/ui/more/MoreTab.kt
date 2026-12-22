@@ -1,109 +1,92 @@
 package eu.kanade.tachiyomi.ui.more
 
-import androidx.compose.animation.graphics.res.animatedVectorResource
-import androidx.compose.animation.graphics.res.rememberAnimatedVectorPainter
-import androidx.compose.animation.graphics.vector.AnimatedImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import cafe.adriel.voyager.core.model.ScreenModel
-import cafe.adriel.voyager.core.model.rememberScreenModel
-import cafe.adriel.voyager.core.model.screenModelScope
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.Navigator
-import cafe.adriel.voyager.navigator.currentOrThrow
-import cafe.adriel.voyager.navigator.tab.LocalTabNavigator
-import cafe.adriel.voyager.navigator.tab.TabOptions
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.navigation3.runtime.result.ResultEffect
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.ContributesIntoMap
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metrox.viewmodel.ViewModelKey
+import dev.zacsweers.metrox.viewmodel.metroViewModel
 import eu.kanade.core.preference.asState
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.more.MoreScreen
-import eu.kanade.presentation.util.Tab
-import eu.kanade.tachiyomi.R
+import eu.kanade.presentation.more.settings.screen.SettingsDataScreen
+import eu.kanade.presentation.more.settings.screen.openSettings
 import eu.kanade.tachiyomi.data.download.DownloadManager
-import eu.kanade.tachiyomi.ui.category.CategoryScreen
-import eu.kanade.tachiyomi.ui.download.DownloadQueueScreen
-import eu.kanade.tachiyomi.ui.history.HistoryTab
-import eu.kanade.tachiyomi.ui.setting.SettingsScreen
-import eu.kanade.tachiyomi.ui.stats.StatsScreen
-import eu.kanade.tachiyomi.ui.updates.UpdatesTab
-import exh.ui.batchadd.BatchAddScreen
+import eu.kanade.tachiyomi.ui.home.TopLevelRoute
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import tachiyomi.core.common.util.lang.launchIO
-import tachiyomi.i18n.MR
-import tachiyomi.presentation.core.i18n.stringResource
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import kotlinx.coroutines.launch
+import mihon.core.navigation.AboutRoute
+import mihon.core.navigation.BatchAddRoute
+import mihon.core.navigation.CategoryRoute
+import mihon.core.navigation.DownloadQueueRoute
+import mihon.core.navigation.LocalNavigator
+import mihon.core.navigation.StatsRoute
+import mihon.presentation.core.util.isTabletUi
 
-data object MoreTab : Tab {
+@Composable
+fun MoreTab() {
+    val navigator = LocalNavigator.current
+    val isTabletUi = isTabletUi()
+    val viewModel = metroViewModel<MoreViewModel>()
+    val downloadQueueState by viewModel.downloadQueueState.collectAsState()
+    MoreScreen(
+        downloadQueueStateProvider = { downloadQueueState },
+        downloadedOnly = viewModel.downloadedOnly,
+        onDownloadedOnlyChange = { viewModel.downloadedOnly = it },
+        incognitoMode = viewModel.incognitoMode,
+        onIncognitoModeChange = { viewModel.incognitoMode = it },
+        // SY -->
+        showNavUpdates = viewModel.showNavUpdates,
+        showNavHistory = viewModel.showNavHistory,
+        // SY <--
+        onClickDownloadQueue = { navigator.push(DownloadQueueRoute) },
+        onClickCategories = { navigator.push(CategoryRoute) },
+        onClickStats = { navigator.push(StatsRoute) },
+        onClickDataAndStorage = {
+            navigator.openSettings(SettingsDataScreen, isTabletUi)
+        },
+        onClickSettings = { navigator.openSettings(twoPane = isTabletUi) },
+        onClickAbout = { navigator.openSettings(AboutRoute, isTabletUi) },
+        // SY -->
+        onClickBatchAdd = { navigator.push(BatchAddRoute) },
+        onClickUpdates = { navigator.push(TopLevelRoute.Updates) },
+        onClickHistory = { navigator.push(TopLevelRoute.History) },
+        // SY <--
+    )
 
-    override val options: TabOptions
-        @Composable
-        get() {
-            val isSelected = LocalTabNavigator.current.current.key == key
-            val image = AnimatedImageVector.animatedVectorResource(R.drawable.anim_more_enter)
-            return TabOptions(
-                index = 4u,
-                title = stringResource(MR.strings.label_more),
-                icon = rememberAnimatedVectorPainter(image, isSelected),
-            )
-        }
-
-    override suspend fun onReselect(navigator: Navigator) {
-        navigator.push(SettingsScreen())
-    }
-
-    @Composable
-    override fun Content() {
-        val context = LocalContext.current
-        val navigator = LocalNavigator.currentOrThrow
-        val screenModel = rememberScreenModel { MoreScreenModel() }
-        val downloadQueueState by screenModel.downloadQueueState.collectAsState()
-        MoreScreen(
-            downloadQueueStateProvider = { downloadQueueState },
-            downloadedOnly = screenModel.downloadedOnly,
-            onDownloadedOnlyChange = { screenModel.downloadedOnly = it },
-            incognitoMode = screenModel.incognitoMode,
-            onIncognitoModeChange = { screenModel.incognitoMode = it },
-            // SY -->
-            showNavUpdates = screenModel.showNavUpdates,
-            showNavHistory = screenModel.showNavHistory,
-            // SY <--
-            onClickDownloadQueue = { navigator.push(DownloadQueueScreen) },
-            onClickCategories = { navigator.push(CategoryScreen()) },
-            onClickStats = { navigator.push(StatsScreen()) },
-            onClickDataAndStorage = { navigator.push(SettingsScreen(SettingsScreen.Destination.DataAndStorage)) },
-            onClickSettings = { navigator.push(SettingsScreen()) },
-            onClickAbout = { navigator.push(SettingsScreen(SettingsScreen.Destination.About)) },
-            // SY -->
-            onClickBatchAdd = { navigator.push(BatchAddScreen()) },
-            onClickUpdates = { navigator.push(UpdatesTab) },
-            onClickHistory = { navigator.push(HistoryTab) },
-            // SY <--
-        )
+    ResultEffect<Unit>(resultKey = TopLevelRoute.More.reselectEventKey) {
+        navigator.openSettings(twoPane = isTabletUi)
     }
 }
 
-private class MoreScreenModel(
-    private val downloadManager: DownloadManager = Injekt.get(),
-    preferences: BasePreferences = Injekt.get(),
+@Inject
+@ViewModelKey
+@ContributesIntoMap(AppScope::class)
+class MoreViewModel(
+    private val downloadManager: DownloadManager,
+    preferences: BasePreferences,
     // SY -->
-    uiPreferences: UiPreferences = Injekt.get(),
+    uiPreferences: UiPreferences,
     // SY <--
-) : ScreenModel {
+) : ViewModel() {
 
-    var downloadedOnly by preferences.downloadedOnly.asState(screenModelScope)
-    var incognitoMode by preferences.incognitoMode.asState(screenModelScope)
+    var downloadedOnly by preferences.downloadedOnly.asState(viewModelScope)
+    var incognitoMode by preferences.incognitoMode.asState(viewModelScope)
 
     // SY -->
-    val showNavUpdates by uiPreferences.showNavUpdates.asState(screenModelScope)
-    val showNavHistory by uiPreferences.showNavHistory.asState(screenModelScope)
+    val showNavUpdates by uiPreferences.showNavUpdates.asState(viewModelScope)
+    val showNavHistory by uiPreferences.showNavHistory.asState(viewModelScope)
     // SY <--
 
     private var _downloadQueueState: MutableStateFlow<DownloadQueueState> = MutableStateFlow(DownloadQueueState.Stopped)
@@ -111,7 +94,7 @@ private class MoreScreenModel(
 
     init {
         // Handle running/paused status change and queue progress updating
-        screenModelScope.launchIO {
+        viewModelScope.launch {
             combine(
                 downloadManager.isDownloaderRunning,
                 downloadManager.queueState,

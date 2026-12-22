@@ -1,34 +1,44 @@
 package eu.kanade.tachiyomi.data.backup.restore.restorers
 
-import app.cash.sqldelight.async.coroutines.awaitAsList
+import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.data.backup.models.BackupSavedSearch
 import exh.util.nullIfBlank
-import tachiyomi.data.Database
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import tachiyomi.domain.source.model.SavedSearch
+import tachiyomi.domain.source.repository.SavedSearchRepository
 
+/**
+ * SY-specific file
+ */
+@Inject
 class SavedSearchRestorer(
-    private val database: Database = Injekt.get(),
+    private val savedSearchRepository: SavedSearchRepository,
 ) {
     suspend fun restoreSavedSearches(backupSavedSearches: List<BackupSavedSearch>) {
         if (backupSavedSearches.isEmpty()) return
 
-        val currentSavedSearches = database.saved_searchQueries
-            .selectNamesAndSources()
-            .awaitAsList()
-
-        database.transaction {
-            backupSavedSearches.filter { backupSavedSearch ->
-                currentSavedSearches.none { it.source == backupSavedSearch.source && it.name == backupSavedSearch.name }
-            }.forEach {
-                database.saved_searchQueries.insert(
+        savedSearchRepository.upsertAll(
+            backupSavedSearches.map {
+                SavedSearch(
+                    id = 0,
                     source = it.source,
                     name = it.name,
                     query = it.query.nullIfBlank(),
                     filtersJson = it.filterList.nullIfBlank()
-                        ?.takeUnless { it == "[]" },
+                        ?.takeUnless { f -> f == "[]" },
+                    searchOrder = it.order,
                 )
+            },
+        )
+
+        // The upsert keeps the order of searches that already exist, so arrange them in the backup's order afterwards.
+        backupSavedSearches
+            .groupBy { it.source }
+            .forEach { (source, searches) ->
+                val idsByName = savedSearchRepository.getBySourceId(source).associateBy { it.name }
+                val orderedIds = searches
+                    .sortedBy { it.order }
+                    .mapNotNull { idsByName[it.name]?.id }
+                savedSearchRepository.updateAllOrders(orderedIds, source)
             }
-        }
     }
 }

@@ -3,70 +3,63 @@ package eu.kanade.tachiyomi.ui.browse.migration.search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import cafe.adriel.voyager.core.model.rememberScreenModel
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
+import androidx.navigation3.runtime.result.LocalResultEventBus
+import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import eu.kanade.presentation.browse.MigrateSearchScreen
-import eu.kanade.presentation.util.Screen
-import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchScreenModel
-import eu.kanade.tachiyomi.ui.manga.MangaScreen
+import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SearchViewModel
+import mihon.core.navigation.LocalNavigator
+import mihon.core.navigation.MangaRoute
+import mihon.core.navigation.MigrateSourceSearchRoute
+import mihon.core.navigation.MigrationListRoute
 import mihon.feature.migration.dialog.MigrateMangaDialog
-import mihon.feature.migration.list.MigrationListScreen
+import mihon.feature.migration.list.MatchOverrideEvent
+@Composable
+fun MigrateSearchScreen(mangaId: Long) {
+    val navigator = LocalNavigator.current
+    val resultEventBus = LocalResultEventBus.current
 
-class MigrateSearchScreen(private val mangaId: Long) : Screen() {
+    val viewModel =
+        assistedMetroViewModel<MigrateSearchViewModel, MigrateSearchViewModel.Factory> { create(mangaId = mangaId) }
+    val state by viewModel.state.collectAsState()
 
-    @Composable
-    override fun Content() {
-        val navigator = LocalNavigator.currentOrThrow
+    MigrateSearchScreen(
+        state = state,
+        fromSourceId = state.from?.source,
+        navigateUp = navigator::pop,
+        onChangeSearchQuery = viewModel::updateSearchQuery,
+        onSearch = { viewModel.search() },
+        getManga = { viewModel.getManga(it) },
+        onChangeSearchFilter = viewModel::setSourceFilter,
+        onToggleResults = viewModel::toggleFilterResults,
+        onClickSource = { navigator.push(MigrateSourceSearchRoute(state.from!!.id, it.id, state.searchQuery)) },
+        onClickItem = {
+            val migrateListRoute = navigator
+                .routes.filterIsInstance<MigrationListRoute>()
+                .lastOrNull()
 
-        val screenModel = rememberScreenModel { MigrateSearchScreenModel(mangaId = mangaId) }
-        val state by screenModel.state.collectAsState()
-
-        MigrateSearchScreen(
-            state = state,
-            fromSourceId = state.from?.source,
-            navigateUp = navigator::pop,
-            onChangeSearchQuery = screenModel::updateSearchQuery,
-            onSearch = { screenModel.search() },
-            getManga = { screenModel.getManga(it) },
-            onChangeSearchFilter = screenModel::setSourceFilter,
-            onToggleResults = screenModel::toggleFilterResults,
-            onClickSource = { navigator.push(MigrateSourceSearchScreen(state.from!!, it.id, state.searchQuery)) },
-            onClickItem = {
-                val migrateListScreen = navigator.items
-                    .filterIsInstance<MigrationListScreen>()
-                    .lastOrNull()
-
-                if (migrateListScreen == null) {
-                    screenModel.setMigrateDialog(mangaId, it)
-                } else {
-                    migrateListScreen.addMatchOverride(current = mangaId, target = it.id)
-                    navigator.popUntil { screen -> screen is MigrationListScreen }
-                }
-            },
-            onLongClickItem = { navigator.push(MangaScreen(it.id, true)) },
-        )
-
-        when (val dialog = state.dialog) {
-            is SearchScreenModel.Dialog.Migrate -> {
-                MigrateMangaDialog(
-                    current = dialog.current,
-                    target = dialog.target,
-                    // Initiated from the context of [dialog.current] so we show [dialog.target].
-                    onClickTitle = { navigator.push(MangaScreen(dialog.target.id, true)) },
-                    onDismissRequest = { screenModel.clearDialog() },
-                    onComplete = {
-                        if (navigator.lastItem is MangaScreen) {
-                            val lastItem = navigator.lastItem
-                            navigator.popUntil { navigator.items.contains(lastItem) }
-                            navigator.push(MangaScreen(dialog.target.id))
-                        } else {
-                            navigator.replace(MangaScreen(dialog.target.id))
-                        }
-                    },
+            if (migrateListRoute == null) {
+                viewModel.setMigrateDialog(mangaId, it)
+            } else {
+                resultEventBus.sendResult(
+                    result = MatchOverrideEvent(current = mangaId, target = it.id),
                 )
+                navigator.popTo { screen -> screen is MigrationListRoute }
             }
-            else -> {}
+        },
+        onLongClickItem = { navigator.push(MangaRoute(it.id, true)) },
+    )
+
+    when (val dialog = state.dialog) {
+        is SearchViewModel.Dialog.Migrate -> {
+            MigrateMangaDialog(
+                current = dialog.current,
+                target = dialog.target,
+                // Initiated from the context of [dialog.current] so we show [dialog.target].
+                onClickTitle = { navigator.push(MangaRoute(dialog.target.id, true)) },
+                onDismissRequest = { viewModel.clearDialog() },
+                onComplete = { navigator.replace(MangaRoute(dialog.target.id)) },
+            )
         }
+        else -> {}
     }
 }

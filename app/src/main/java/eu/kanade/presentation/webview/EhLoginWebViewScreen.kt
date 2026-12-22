@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
@@ -39,15 +37,22 @@ import com.kevinnzou.web.rememberWebViewState
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.util.system.setDefaultSettings
+import eu.kanade.tachiyomi.util.system.setUserAgent
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.rounded.Close
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.presentation.core.components.material.Button
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 
+/**
+ * SY-specific file
+ */
 @Composable
 fun EhLoginWebViewScreen(
     onUp: () -> Unit,
+    userAgent: String,
     onPageFinished: (view: WebView, url: String) -> Unit,
     onClickRecheckLoginStatus: (loadUrl: (String) -> Unit) -> Unit,
     onClickAlternateLoginPage: (loadUrl: (String) -> Unit) -> Unit,
@@ -70,7 +75,7 @@ fun EhLoginWebViewScreen(
                 AppBar(
                     title = "ExHentai login",
                     navigateUp = onUp,
-                    navigationIcon = Icons.Outlined.Close,
+                    navigationIcon = MaterialSymbols.Rounded.Close,
                 )
                 when (val loadingState = state.loadingState) {
                     is LoadingState.Initializing -> LinearProgressIndicator(
@@ -123,6 +128,8 @@ fun EhLoginWebViewScreen(
                         .padding(bottom = 48.dp),
                     onCreated = { webView ->
                         webView.setDefaultSettings()
+                        // The one E-Hentai requests are sent with, so the session is made with the user agent it's used with
+                        webView.setUserAgent(userAgent)
 
                         // Debug mode (chrome://inspect/#devices)
                         if (BuildConfig.DEBUG &&

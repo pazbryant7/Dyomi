@@ -1,5 +1,8 @@
 package eu.kanade.domain.sync.models
 
+/**
+ * SY-specific file
+ */
 data class SyncSettings(
     val libraryEntries: Boolean = true,
     val categories: Boolean = true,
@@ -15,5 +18,6 @@ data class SyncSettings(
     val customInfo: Boolean = true,
     val readEntries: Boolean = true,
     val savedSearches: Boolean = true,
+    val sourceCategories: Boolean = true,
     // SY <--
 )

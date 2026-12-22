@@ -5,12 +5,12 @@ import eu.kanade.tachiyomi.network.parseAs
 import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
 import okhttp3.Response
-import uy.kohesive.injekt.injectLazy
 import java.io.IOException
 
-class MyAnimeListInterceptor(private val myanimelist: MyAnimeList) : Interceptor {
-
-    private val json: Json by injectLazy()
+class MyAnimeListInterceptor(
+    private val myanimelist: MyAnimeList,
+    private val json: Json,
+) : Interceptor {
 
     private var oauth: MALOAuth? = myanimelist.loadOAuth()
     private val tokenExpired get() = myanimelist.getIfAuthExpired()
@@ -33,7 +33,9 @@ class MyAnimeListInterceptor(private val myanimelist: MyAnimeList) : Interceptor
         val authRequest = originalRequest.newBuilder()
             .addHeader("Authorization", "Bearer ${oauth!!.accessToken}")
             // TODO(antsy): Add back custom user agent when they stop blocking us for no apparent reason
+            // SY -->
             // .header("User-Agent", "Dyomi v${BuildConfig.VERSION_NAME} (${BuildConfig.APPLICATION_ID})")
+            // SY <--
             .build()
 
         return chain.proceed(authRequest)
@@ -72,10 +74,7 @@ class MyAnimeListInterceptor(private val myanimelist: MyAnimeList) : Interceptor
             }
         }
             .getOrNull()
-            ?.also {
-                this.oauth = it
-                myanimelist.saveOAuth(it)
-            }
+            ?.also { setAuth(it) }
             ?: throw MALTokenRefreshFailed()
     }
 }

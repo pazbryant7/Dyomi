@@ -1,33 +1,53 @@
 package tachiyomi.data.manga
 
-import tachiyomi.domain.manga.model.MergedMangaReference
+import tachiyomi.domain.manga.model.MergeReadState
+import tachiyomi.domain.manga.model.MergeSettings
+import tachiyomi.domain.manga.model.MergedEntry
+import kotlin.time.Instant
 
+/**
+ * SY-specific file
+ */
 object MergedMangaMapper {
-    fun map(
-        id: Long,
-        isInfoManga: Boolean,
-        getChapterUpdates: Boolean,
+    fun mapMergeSettings(
+        mangaId: Long,
         chapterSortMode: Long,
-        chapterPriority: Long,
-        downloadChapters: Boolean,
-        mergeId: Long,
-        mergeUrl: String,
-        mangaId: Long?,
-        mangaUrl: String,
-        mangaSourceId: Long,
-    ): MergedMangaReference {
-        return MergedMangaReference(
-            id = id,
-            isInfoManga = isInfoManga,
-            getChapterUpdates = getChapterUpdates,
-            chapterSortMode = chapterSortMode.toInt(),
-            chapterPriority = chapterPriority.toInt(),
-            downloadChapters = downloadChapters,
-            mergeId = mergeId,
-            mergeUrl = mergeUrl,
+        infoMangaId: Long?,
+        copyReadState: Boolean,
+    ): MergeSettings {
+        return MergeSettings(
             mangaId = mangaId,
-            mangaUrl = mangaUrl,
-            mangaSourceId = mangaSourceId,
+            chapterSortMode = chapterSortMode.toInt(),
+            infoMangaId = infoMangaId,
+            copyReadState = copyReadState,
+        )
+    }
+
+    fun mapMergeReadState(
+        chapterNumber: Double,
+        readAt: Instant?,
+    ): MergeReadState {
+        return MergeReadState(
+            chapterNumber = chapterNumber,
+            readAt = readAt,
+        )
+    }
+
+    fun mapEntry(
+        id: Long,
+        mergeId: Long,
+        mangaId: Long,
+        fetchChapterUpdates: Boolean,
+        downloadChapters: Boolean,
+        chapterPriority: Long,
+    ): MergedEntry {
+        return MergedEntry(
+            id = id,
+            mergeId = mergeId,
+            mangaId = mangaId,
+            fetchChapterUpdates = fetchChapterUpdates,
+            downloadChapters = downloadChapters,
+            chapterPriority = chapterPriority.toInt(),
         )
     }
 }

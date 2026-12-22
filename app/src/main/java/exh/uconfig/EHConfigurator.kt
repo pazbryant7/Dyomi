@@ -1,6 +1,7 @@
 package exh.uconfig
 
 import android.content.Context
+import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.source.online.all.EHentai
 import eu.kanade.tachiyomi.util.asJsoup
@@ -15,13 +16,18 @@ import okhttp3.Request
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.sy.SYMR
-import uy.kohesive.injekt.injectLazy
 import java.util.Locale
 
-class EHConfigurator(val context: Context) {
-    private val exhPreferences: ExhPreferences by injectLazy()
-    private val sourceManager: SourceManager by injectLazy()
-
+/**
+ * SY-specific file
+ */
+@Inject
+class EHConfigurator(
+    val context: Context,
+    private val exhPreferences: ExhPreferences,
+    private val sourceManager: SourceManager,
+    private val uConfigBuilder: EhUConfigBuilder,
+) {
     private val configuratorClient = OkHttpClient.Builder()
         .maybeInjectEHLogger()
         .build()
@@ -120,9 +126,11 @@ class EHConfigurator(val context: Context) {
             slot.toString(),
             1,
         )
+        val setCookies = response.headers.toMultimap()["Set-Cookie"].orEmpty()
+        response.close()
 
         // Build new profile
-        val form = EhUConfigBuilder().build(hathPerks)
+        val form = uConfigBuilder.build(hathPerks)
 
         // Send new profile to server
         configuratorClient.newCall(
@@ -130,18 +138,18 @@ class EHConfigurator(val context: Context) {
                 .url(source.uconfigUrl)
                 .post(form)
                 .build(),
-        ).awaitSuccess()
+        ).awaitSuccess().close()
 
         // Persist slot + sk
         source.spPref().set(slot)
 
-        val keyCookie = response.headers.toMultimap()["Set-Cookie"]?.find {
+        val keyCookie = setCookies.find {
             it.startsWith("sk=")
         }?.removePrefix("sk=")?.substringBefore(';')
-        val sessionCookie = response.headers.toMultimap()["Set-Cookie"]?.find {
+        val sessionCookie = setCookies.find {
             it.startsWith("s=")
         }?.removePrefix("s=")?.substringBefore(';')
-        val hathPerksCookie = response.headers.toMultimap()["Set-Cookie"]?.find {
+        val hathPerksCookie = setCookies.find {
             it.startsWith("hath_perks=")
         }?.removePrefix("hath_perks=")?.substringBefore(';')
 

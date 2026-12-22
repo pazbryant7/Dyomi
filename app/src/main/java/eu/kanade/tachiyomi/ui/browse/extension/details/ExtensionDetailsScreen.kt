@@ -2,51 +2,67 @@ package eu.kanade.tachiyomi.ui.browse.extension.details
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import cafe.adriel.voyager.core.model.rememberScreenModel
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import eu.kanade.presentation.browse.ExtensionDetailsScreen
-import eu.kanade.presentation.util.Screen
-import kotlinx.coroutines.flow.collectLatest
+import eu.kanade.presentation.browse.PrivateExtensionUninstallDialog
+import eu.kanade.tachiyomi.util.system.isPackageInstalled
+import mihon.core.navigation.LocalNavigator
+import mihon.core.navigation.SourcePreferencesRoute
+import tachiyomi.i18n.MR
+import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.LoadingScreen
 
-data class ExtensionDetailsScreen(
-    private val pkgName: String,
-) : Screen() {
-
-    @Composable
-    override fun Content() {
-        val context = LocalContext.current
-        val screenModel = rememberScreenModel { ExtensionDetailsScreenModel(pkgName = pkgName, context = context) }
-        val state by screenModel.state.collectAsState()
-
-        if (state.isLoading) {
-            LoadingScreen()
-            return
+@Composable
+fun ExtensionDetailsScreen(pkgName: String) {
+    val viewModel =
+        assistedMetroViewModel<ExtensionDetailsViewModel, ExtensionDetailsViewModel.Factory> {
+            create(pkgName = pkgName)
         }
+    val state by viewModel.state.collectAsStateWithLifecycle()
 
-        val navigator = LocalNavigator.currentOrThrow
+    val context = LocalContext.current
+    val navigator = LocalNavigator.current
+    var showUninstallDialog by remember { mutableStateOf(false) }
 
-        ExtensionDetailsScreen(
-            navigateUp = navigator::pop,
-            state = state,
-            onClickSourcePreferences = { navigator.push(SourcePreferencesScreen(it)) },
-            onClickEnableAll = { screenModel.toggleSources(true) },
-            onClickDisableAll = { screenModel.toggleSources(false) },
-            onClickClearCookies = screenModel::clearCookies,
-            onClickUninstall = screenModel::uninstallExtension,
-            onClickSource = screenModel::toggleSource,
-            onClickIncognito = screenModel::toggleIncognito,
-        )
+    when (val state = state) {
+        ExtensionDetailsViewModel.State.Loading -> LoadingScreen()
+        ExtensionDetailsViewModel.State.Uninstalled -> {
+            LaunchedEffect(Unit) { navigator.pop() }
+            EmptyScreen(MR.strings.empty_screen)
+        }
+        is ExtensionDetailsViewModel.State.Success -> {
+            ExtensionDetailsScreen(
+                navigateUp = navigator::pop,
+                state = state,
+                onClickSourcePreferences = { navigator.push(SourcePreferencesRoute(it)) },
+                onClickEnableAll = { viewModel.toggleSources(true) },
+                onClickDisableAll = { viewModel.toggleSources(false) },
+                onClickClearCookies = viewModel::clearCookies,
+                onClickUninstall = {
+                    if (context.isPackageInstalled(state.extension.pkgName)) {
+                        viewModel.uninstallExtension()
+                    } else {
+                        showUninstallDialog = true
+                    }
+                },
+                onClickSource = viewModel::toggleSource,
+                onClickIncognito = viewModel::toggleIncognito,
+            )
 
-        LaunchedEffect(Unit) {
-            screenModel.events.collectLatest { event ->
-                if (event is ExtensionDetailsEvent.Uninstalled) {
-                    navigator.pop()
-                }
+            if (showUninstallDialog) {
+                PrivateExtensionUninstallDialog(
+                    extension = state.extension,
+                    onConfirm = viewModel::uninstallExtension,
+                    onDismissRequest = {
+                        showUninstallDialog = false
+                    },
+                )
             }
         }
     }

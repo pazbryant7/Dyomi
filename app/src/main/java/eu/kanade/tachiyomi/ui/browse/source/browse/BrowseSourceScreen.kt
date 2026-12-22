@@ -8,10 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Favorite
-import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -33,36 +29,40 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
-import cafe.adriel.voyager.core.model.rememberScreenModel
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
+import androidx.navigation3.runtime.result.ResultEffect
+import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
 import eu.kanade.presentation.browse.BrowseSourceContent
 import eu.kanade.presentation.browse.MissingSourceScreen
 import eu.kanade.presentation.browse.components.BrowseSourceToolbar
 import eu.kanade.presentation.browse.components.RemoveMangaDialog
 import eu.kanade.presentation.browse.components.SavedSearchCreateDialog
 import eu.kanade.presentation.browse.components.SavedSearchDeleteDialog
+import eu.kanade.presentation.browse.components.SavedSearchRenameDialog
+import eu.kanade.presentation.browse.components.SavedSearchUpdateDialog
+import eu.kanade.presentation.browse.components.SourceFeedAddDialog
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
 import eu.kanade.presentation.manga.DuplicateMangaDialog
-import eu.kanade.presentation.util.AssistContentScreen
-import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.source.online.HttpSource
-import eu.kanade.tachiyomi.ui.browse.extension.details.SourcePreferencesScreen
-import eu.kanade.tachiyomi.ui.browse.source.SourcesScreen
-import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceScreenModel.Listing
-import eu.kanade.tachiyomi.ui.category.CategoryScreen
-import eu.kanade.tachiyomi.ui.manga.MangaScreen
-import eu.kanade.tachiyomi.ui.webview.WebViewScreen
+import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
 import eu.kanade.tachiyomi.util.system.toast
-import exh.md.follows.MangaDexFollowsScreen
-import exh.ui.ifSourcesLoaded
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import mihon.core.navigation.BrowseSourceRoute
+import mihon.core.navigation.CategoryRoute
+import mihon.core.navigation.LocalAssistUrl
+import mihon.core.navigation.LocalNavigator
+import mihon.core.navigation.MangaDexFollowsRoute
+import mihon.core.navigation.MangaRoute
+import mihon.core.navigation.SmartSearchConfig
+import mihon.core.navigation.SourcePreferencesRoute
+import mihon.core.navigation.WebViewRoute
 import mihon.feature.migration.dialog.MigrateMangaDialog
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.rounded.FilterList
+import mihon.icons.materialsymbols.rounded.Verified
+import mihon.icons.materialsymbols.roundedfilled.Favorite
 import mihon.presentation.core.util.collectAsLazyPagingItems
 import tachiyomi.core.common.Constants
-import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.domain.source.model.StubSource
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
@@ -71,29 +71,19 @@ import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.source.local.LocalSource
 
-data class BrowseSourceScreen(
-    val sourceId: Long,
-    private val listingQuery: String?,
+@Composable
+fun BrowseSourceScreen(
+    sourceId: Long,
+    listingQuery: String?,
     // SY -->
-    private val filtersJson: String? = null,
-    private val savedSearch: Long? = null,
-    private val smartSearchConfig: SourcesScreen.SmartSearchConfig? = null,
+    filtersJson: String? = null,
+    savedSearch: Long? = null,
+    smartSearchConfig: SmartSearchConfig? = null,
     // SY <--
-) : Screen(), AssistContentScreen {
-
-    private var assistUrl: String? = null
-
-    override fun onProvideAssistUrl() = assistUrl
-
-    @Composable
-    override fun Content() {
-        if (!ifSourcesLoaded()) {
-            LoadingScreen()
-            return
-        }
-
-        val screenModel = rememberScreenModel {
-            BrowseSourceScreenModel(
+) {
+    val viewModel =
+        assistedMetroViewModel<BrowseSourceViewModel, BrowseSourceViewModel.Factory> {
+            create(
                 sourceId = sourceId,
                 listingQuery = listingQuery,
                 // SY -->
@@ -102,292 +92,318 @@ data class BrowseSourceScreen(
                 // SY <--
             )
         }
-        val state by screenModel.state.collectAsState()
+    val state by viewModel.state.collectAsState()
 
-        val navigator = LocalNavigator.currentOrThrow
-        val navigateUp: () -> Unit = {
-            when {
-                !state.isUserQuery && state.toolbarQuery != null -> screenModel.setToolbarQuery(null)
-                else -> navigator.pop()
-            }
+    val navigator = LocalNavigator.current
+    val setAssistUrl = LocalAssistUrl.current
+    val navigateUp: () -> Unit = {
+        when {
+            !state.isUserQuery && state.toolbarQuery != null -> viewModel.setToolbarQuery(null)
+            else -> navigator.pop()
         }
+    }
 
-        // SY -->
-        val context = LocalContext.current
-        // SY <--
+    // SY -->
+    val context = LocalContext.current
+    // SY <--
 
-        if (screenModel.source is StubSource) {
-            MissingSourceScreen(
-                source = screenModel.source,
-                navigateUp = navigateUp,
-            )
-            return
-        }
+    val source = state.source
+    if (source == null) {
+        LoadingScreen()
+        return
+    }
 
-        val scope = rememberCoroutineScope()
-        val haptic = LocalHapticFeedback.current
-        val uriHandler = LocalUriHandler.current
-        val snackbarHostState = remember { SnackbarHostState() }
+    if (source is StubSource) {
+        MissingSourceScreen(
+            source = source,
+            navigateUp = navigateUp,
+        )
+        return
+    }
 
-        val onHelpClick = { uriHandler.openUri(LocalSource.HELP_URL) }
-        val onWebViewClick = f@{
-            val source = screenModel.source as? HttpSource ?: return@f
-            navigator.push(
-                WebViewScreen(
-                    url = source.getHomeUrl(),
-                    initialTitle = source.name,
-                    sourceId = source.id,
-                ),
-            )
-        }
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
-        LaunchedEffect(screenModel.source) {
-            assistUrl = (screenModel.source as? HttpSource)?.getHomeUrl()
-        }
+    val onHelpClick = { uriHandler.openUri(LocalSource.HELP_URL) }
+    val onWebViewClick = f@{
+        val httpSource = source as? HttpSource ?: return@f
+        navigator.push(
+            WebViewRoute(
+                url = httpSource.getHomeUrl(),
+                initialTitle = httpSource.name,
+                sourceId = httpSource.id,
+            ),
+        )
+    }
 
-        Scaffold(
-            topBar = {
-                Column(
+    LaunchedEffect(source) {
+        setAssistUrl((source as? HttpSource)?.getHomeUrl())
+    }
+
+    Scaffold(
+        topBar = {
+            Column(
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.surface)
+                    .pointerInput(Unit) {},
+            ) {
+                BrowseSourceToolbar(
+                    searchQuery = state.toolbarQuery,
+                    onSearchQueryChange = viewModel::setToolbarQuery,
+                    source = source,
+                    displayMode = viewModel.displayMode,
+                    onDisplayModeChange = { viewModel.displayMode = it },
+                    navigateUp = navigateUp,
+                    onWebViewClick = onWebViewClick,
+                    onHelpClick = onHelpClick,
+                    onSettingsClick = { navigator.push(SourcePreferencesRoute(sourceId)) },
+                    onSearch = viewModel::search,
+                )
+
+                Row(
                     modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surface)
-                        .pointerInput(Unit) {},
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = MaterialTheme.padding.small),
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
                 ) {
-                    BrowseSourceToolbar(
-                        searchQuery = state.toolbarQuery,
-                        onSearchQueryChange = screenModel::setToolbarQuery,
-                        source = screenModel.source,
-                        displayMode = screenModel.displayMode,
-                        onDisplayModeChange = { screenModel.displayMode = it },
-                        navigateUp = navigateUp,
-                        onWebViewClick = onWebViewClick,
-                        onHelpClick = onHelpClick,
-                        onSettingsClick = { navigator.push(SourcePreferencesScreen(sourceId)) },
-                        onSearch = screenModel::search,
+                    FilterChip(
+                        selected = state.listing == Listing.Popular,
+                        onClick = {
+                            viewModel.resetFilters()
+                            viewModel.setListing(Listing.Popular)
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = MaterialSymbols.RoundedFilled.Favorite,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .size(FilterChipDefaults.IconSize),
+                            )
+                        },
+                        label = {
+                            Text(text = stringResource(MR.strings.popular))
+                        },
                     )
-
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = MaterialTheme.padding.small),
-                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
-                    ) {
+                    if (source.supportsLatest) {
                         FilterChip(
-                            selected = state.listing == Listing.Popular,
+                            selected = state.listing == Listing.Latest,
                             onClick = {
-                                screenModel.resetFilters()
-                                screenModel.setListing(Listing.Popular)
+                                viewModel.resetFilters()
+                                viewModel.setListing(Listing.Latest)
                             },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.Favorite,
+                                    imageVector = MaterialSymbols.Rounded.Verified,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .size(FilterChipDefaults.IconSize),
                                 )
                             },
                             label = {
-                                Text(text = stringResource(MR.strings.popular))
+                                Text(text = stringResource(MR.strings.latest))
                             },
                         )
-                        if (screenModel.source.supportsLatest) {
-                            FilterChip(
-                                selected = state.listing == Listing.Latest,
-                                onClick = {
-                                    screenModel.resetFilters()
-                                    screenModel.setListing(Listing.Latest)
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.NewReleases,
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .size(FilterChipDefaults.IconSize),
-                                    )
-                                },
-                                label = {
-                                    Text(text = stringResource(MR.strings.latest))
-                                },
-                            )
-                        }
-                        if (/* SY --> */ state.filterable /* SY <-- */) {
-                            FilterChip(
-                                selected = state.listing is Listing.Search,
-                                onClick = screenModel::openFilterSheet,
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.FilterList,
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .size(FilterChipDefaults.IconSize),
-                                    )
-                                },
-                                label = {
-                                    // SY -->
-                                    Text(
-                                        text = if (state.filters.isNotEmpty()) {
-                                            stringResource(MR.strings.action_filter)
-                                        } else {
-                                            stringResource(MR.strings.action_search)
-                                        },
-                                    )
-                                    // SY <--
-                                },
-                            )
-                        }
                     }
+                    if (/* SY --> */ state.filterable /* SY <-- */) {
+                        FilterChip(
+                            selected = state.listing is Listing.Search,
+                            onClick = viewModel::openFilterSheet,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = MaterialSymbols.Rounded.FilterList,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(FilterChipDefaults.IconSize),
+                                )
+                            },
+                            label = {
+                                // SY -->
+                                Text(
+                                    text = if (state.filters.isNotEmpty()) {
+                                        stringResource(MR.strings.action_filter)
+                                    } else {
+                                        stringResource(MR.strings.action_search)
+                                    },
+                                )
+                                // SY <--
+                            },
+                        )
+                    }
+                }
 
-                    HorizontalDivider()
+                HorizontalDivider()
+            }
+        },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    ) { paddingValues ->
+        BrowseSourceContent(
+            source = source,
+            mangaList = viewModel.mangaPagerFlowFlow.collectAsLazyPagingItems(),
+            columns = viewModel.getColumnsPreference(LocalConfiguration.current.orientation),
+            // SY -->
+            ehentaiBrowseDisplayMode = viewModel.ehentaiBrowseDisplayMode,
+            // SY <--
+            displayMode = viewModel.displayMode,
+            snackbarHostState = snackbarHostState,
+            contentPadding = paddingValues,
+            onWebViewClick = onWebViewClick,
+            onHelpClick = { uriHandler.openUri(Constants.URL_HELP) },
+            onLocalSourceHelpClick = onHelpClick,
+            onMangaClick = { navigator.push(MangaRoute(it.id, true, /* SY --> */smartSearchConfig/* SY <-- */)) },
+            onMangaLongClick = { manga ->
+                scope.launch(Dispatchers.IO) {
+                    val duplicates = viewModel.getDuplicateLibraryManga(manga)
+                    when {
+                        manga.favorite -> viewModel.setDialog(BrowseSourceViewModel.Dialog.RemoveManga(manga))
+                        duplicates.isNotEmpty() -> viewModel.setDialog(
+                            BrowseSourceViewModel.Dialog.AddDuplicateManga(manga, duplicates),
+                        )
+                        else -> viewModel.addFavorite(manga)
+                    }
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 }
             },
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        ) { paddingValues ->
-            BrowseSourceContent(
-                source = screenModel.source,
-                mangaList = screenModel.mangaPagerFlowFlow.collectAsLazyPagingItems(),
-                columns = screenModel.getColumnsPreference(LocalConfiguration.current.orientation),
+        )
+    }
+
+    val onDismissRequest = { viewModel.setDialog(null) }
+    when (val dialog = state.dialog) {
+        is BrowseSourceViewModel.Dialog.Filter -> {
+            // SY -->
+            val savedSearches by viewModel.savedSearches.collectAsState()
+            // SY <--
+            SourceFilterDialog(
+                onDismissRequest = onDismissRequest,
+                filters = state.filters,
+                onReset = viewModel::resetFilters,
+                onFilter = { viewModel.search(filters = state.filters) },
+                onUpdate = viewModel::setFilters,
                 // SY -->
-                ehentaiBrowseDisplayMode = screenModel.ehentaiBrowseDisplayMode,
-                // SY <--
-                displayMode = screenModel.displayMode,
-                snackbarHostState = snackbarHostState,
-                contentPadding = paddingValues,
-                onWebViewClick = onWebViewClick,
-                onHelpClick = { uriHandler.openUri(Constants.URL_HELP) },
-                onLocalSourceHelpClick = onHelpClick,
-                onMangaClick = { navigator.push(MangaScreen(it.id, true, smartSearchConfig)) },
-                onMangaLongClick = { manga ->
-                    scope.launchIO {
-                        val duplicates = screenModel.getDuplicateLibraryManga(manga)
-                        when {
-                            manga.favorite -> screenModel.setDialog(BrowseSourceScreenModel.Dialog.RemoveManga(manga))
-                            duplicates.isNotEmpty() -> screenModel.setDialog(
-                                BrowseSourceScreenModel.Dialog.AddDuplicateManga(manga, duplicates),
+                startExpanded = viewModel.startExpanded,
+                onSave = viewModel::onSaveSearch,
+                savedSearches = savedSearches,
+                onSavedSearch = { search ->
+                    viewModel.onSavedSearch(search) {
+                        context.toast(it)
+                    }
+                },
+                onSavedSearchRename = viewModel::onSavedSearchRename,
+                onSavedSearchUpdate = viewModel::onSavedSearchUpdate,
+                onSavedSearchAddToFeed = { search ->
+                    viewModel.onSavedSearchAddToFeed(search) {
+                        context.toast(it)
+                    }
+                },
+                onSavedSearchDelete = viewModel::onSavedSearchDelete,
+                onSavedSearchReorder = viewModel::onSavedSearchReorder,
+                openMangaDexRandom = if (viewModel.sourceIsMangaDex) {
+                    {
+                        viewModel.onMangaDexRandom {
+                            navigator.replace(
+                                BrowseSourceRoute(
+                                    sourceId,
+                                    "id:$it",
+                                ),
                             )
-                            else -> screenModel.addFavorite(manga)
                         }
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     }
+                } else {
+                    null
+                },
+                openMangaDexFollows = if (viewModel.sourceIsMangaDex) {
+                    {
+                        navigator.replace(MangaDexFollowsRoute(sourceId))
+                    }
+                } else {
+                    null
+                },
+                // SY <--
+            )
+        }
+        is BrowseSourceViewModel.Dialog.AddDuplicateManga -> {
+            DuplicateMangaDialog(
+                duplicates = dialog.duplicates,
+                onDismissRequest = onDismissRequest,
+                onConfirm = { viewModel.addFavorite(dialog.manga) },
+                onOpenManga = { navigator.push(MangaRoute(it.id)) },
+                onMigrate = { viewModel.setDialog(BrowseSourceViewModel.Dialog.Migrate(dialog.manga, it)) },
+            )
+        }
+
+        is BrowseSourceViewModel.Dialog.Migrate -> {
+            MigrateMangaDialog(
+                current = dialog.current,
+                target = dialog.target,
+                // Initiated from the context of [dialog.target] so we show [dialog.current].
+                onClickTitle = { navigator.push(MangaRoute(dialog.current.id)) },
+                onDismissRequest = onDismissRequest,
+            )
+        }
+        is BrowseSourceViewModel.Dialog.RemoveManga -> {
+            RemoveMangaDialog(
+                onDismissRequest = onDismissRequest,
+                onConfirm = {
+                    viewModel.changeMangaFavorite(dialog.manga)
+                },
+                mangaToRemove = dialog.manga,
+            )
+        }
+        is BrowseSourceViewModel.Dialog.ChangeMangaCategory -> {
+            ChangeCategoryDialog(
+                initialSelection = dialog.initialSelection,
+                onDismissRequest = onDismissRequest,
+                onEditCategories = { navigator.push(CategoryRoute) },
+                onConfirm = { include, _ ->
+                    viewModel.changeMangaFavorite(dialog.manga)
+                    viewModel.moveMangaToCategories(dialog.manga, include)
                 },
             )
         }
-
-        val onDismissRequest = { screenModel.setDialog(null) }
-        when (val dialog = state.dialog) {
-            is BrowseSourceScreenModel.Dialog.Filter -> {
-                SourceFilterDialog(
-                    onDismissRequest = onDismissRequest,
-                    filters = state.filters,
-                    onReset = screenModel::resetFilters,
-                    onFilter = { screenModel.search(filters = state.filters) },
-                    onUpdate = screenModel::setFilters,
-                    // SY -->
-                    startExpanded = screenModel.startExpanded,
-                    onSave = screenModel::onSaveSearch,
-                    savedSearches = state.savedSearches,
-                    onSavedSearch = { search ->
-                        screenModel.onSavedSearch(search) {
-                            context.toast(it)
-                        }
-                    },
-                    onSavedSearchPress = screenModel::onSavedSearchPress,
-                    openMangaDexRandom = if (screenModel.sourceIsMangaDex) {
-                        {
-                            screenModel.onMangaDexRandom {
-                                navigator.replace(
-                                    BrowseSourceScreen(
-                                        sourceId,
-                                        "id:$it",
-                                    ),
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                    openMangaDexFollows = if (screenModel.sourceIsMangaDex) {
-                        {
-                            navigator.replace(MangaDexFollowsScreen(sourceId))
-                        }
-                    } else {
-                        null
-                    },
-                    // SY <--
-                )
-            }
-            is BrowseSourceScreenModel.Dialog.AddDuplicateManga -> {
-                DuplicateMangaDialog(
-                    duplicates = dialog.duplicates,
-                    onDismissRequest = onDismissRequest,
-                    onConfirm = { screenModel.addFavorite(dialog.manga) },
-                    onOpenManga = { navigator.push(MangaScreen(it.id)) },
-                    onMigrate = { screenModel.setDialog(BrowseSourceScreenModel.Dialog.Migrate(dialog.manga, it)) },
-                )
-            }
-
-            is BrowseSourceScreenModel.Dialog.Migrate -> {
-                MigrateMangaDialog(
-                    current = dialog.current,
-                    target = dialog.target,
-                    // Initiated from the context of [dialog.target] so we show [dialog.current].
-                    onClickTitle = { navigator.push(MangaScreen(dialog.current.id)) },
-                    onDismissRequest = onDismissRequest,
-                )
-            }
-            is BrowseSourceScreenModel.Dialog.RemoveManga -> {
-                RemoveMangaDialog(
-                    onDismissRequest = onDismissRequest,
-                    onConfirm = {
-                        screenModel.changeMangaFavorite(dialog.manga)
-                    },
-                    mangaToRemove = dialog.manga,
-                )
-            }
-            is BrowseSourceScreenModel.Dialog.ChangeMangaCategory -> {
-                ChangeCategoryDialog(
-                    initialSelection = dialog.initialSelection,
-                    onDismissRequest = onDismissRequest,
-                    onEditCategories = { navigator.push(CategoryScreen()) },
-                    onConfirm = { include, _ ->
-                        screenModel.changeMangaFavorite(dialog.manga)
-                        screenModel.moveMangaToCategories(dialog.manga, include)
-                    },
-                )
-            }
-            is BrowseSourceScreenModel.Dialog.CreateSavedSearch -> SavedSearchCreateDialog(
-                onDismissRequest = onDismissRequest,
-                currentSavedSearches = dialog.currentSavedSearches,
-                saveSearch = screenModel::saveSearch,
-            )
-            is BrowseSourceScreenModel.Dialog.DeleteSavedSearch -> SavedSearchDeleteDialog(
-                onDismissRequest = onDismissRequest,
-                name = dialog.name,
-                deleteSavedSearch = {
-                    screenModel.deleteSearch(dialog.idToDelete)
-                },
-            )
-            else -> {}
-        }
-
-        LaunchedEffect(Unit) {
-            queryEvent.receiveAsFlow()
-                .collectLatest {
-                    when (it) {
-                        is SearchType.Genre -> screenModel.searchGenre(it.txt)
-                        is SearchType.Text -> screenModel.search(it.txt)
-                    }
-                }
-        }
+        // SY -->
+        is BrowseSourceViewModel.Dialog.CreateSavedSearch -> SavedSearchCreateDialog(
+            onDismissRequest = onDismissRequest,
+            currentSavedSearches = dialog.currentSavedSearches,
+            saveSearch = { name ->
+                viewModel.saveSearch(name) { context.toast(it) }
+            },
+        )
+        is BrowseSourceViewModel.Dialog.DeleteSavedSearch -> SavedSearchDeleteDialog(
+            onDismissRequest = onDismissRequest,
+            name = dialog.name,
+            deleteSavedSearch = {
+                viewModel.deleteSearch(dialog.idToDelete)
+            },
+        )
+        is BrowseSourceViewModel.Dialog.RenameSavedSearch -> SavedSearchRenameDialog(
+            onDismissRequest = onDismissRequest,
+            name = dialog.name,
+            renameSavedSearch = { name ->
+                viewModel.renameSearch(dialog.id, name) { context.toast(it) }
+            },
+        )
+        is BrowseSourceViewModel.Dialog.UpdateSavedSearch -> SavedSearchUpdateDialog(
+            onDismissRequest = onDismissRequest,
+            updateSavedSearch = {
+                viewModel.updateSearch(dialog.name) { context.toast(it) }
+            },
+        )
+        is BrowseSourceViewModel.Dialog.AddFeed -> SourceFeedAddDialog(
+            onDismissRequest = onDismissRequest,
+            name = dialog.name,
+            addFeed = {
+                viewModel.createFeed(dialog.feedId)
+                onDismissRequest()
+            },
+        )
+        // SY <--
+        else -> {}
     }
 
-    suspend fun search(query: String) = queryEvent.send(SearchType.Text(query))
-    suspend fun searchGenre(name: String) = queryEvent.send(SearchType.Genre(name))
-
-    companion object {
-        private val queryEvent = Channel<SearchType>()
-    }
-
-    sealed class SearchType(val txt: String) {
-        class Text(txt: String) : SearchType(txt)
-        class Genre(txt: String) : SearchType(txt)
+    ResultEffect<BrowseSearchEvent> {
+        if (it.genre) viewModel.searchGenre(it.query) else viewModel.search(it.query)
     }
 }
+
+data class BrowseSearchEvent(val query: String, val genre: Boolean = false)

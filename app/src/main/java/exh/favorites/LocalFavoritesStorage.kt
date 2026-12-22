@@ -1,5 +1,6 @@
 package exh.favorites
 
+import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.source.online.all.EHentai
 import exh.metadata.metadata.EHentaiSearchMetadata
 import exh.source.EXH_SOURCE_ID
@@ -13,21 +14,27 @@ import kotlinx.coroutines.flow.toList
 import mihon.domain.manga.model.toDomainManga
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.model.Category
-import tachiyomi.domain.manga.interactor.DeleteFavoriteEntries
+import tachiyomi.domain.manga.interactor.DeleteSpecificFavoriteEntries
 import tachiyomi.domain.manga.interactor.GetFavoriteEntries
 import tachiyomi.domain.manga.interactor.GetFavorites
-import tachiyomi.domain.manga.interactor.InsertFavoriteEntries
+import tachiyomi.domain.manga.interactor.ReplaceFavoriteEntries
+import tachiyomi.domain.manga.interactor.UpsertFavoriteEntries
 import tachiyomi.domain.manga.model.FavoriteEntry
+import tachiyomi.domain.manga.model.FavoriteEntryAlternative
 import tachiyomi.domain.manga.model.Manga
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import kotlin.time.Clock
 
+/**
+ * SY-specific file
+ */
+@Inject
 class LocalFavoritesStorage(
-    private val getFavorites: GetFavorites = Injekt.get(),
-    private val getCategories: GetCategories = Injekt.get(),
-    private val deleteFavoriteEntries: DeleteFavoriteEntries = Injekt.get(),
-    private val getFavoriteEntries: GetFavoriteEntries = Injekt.get(),
-    private val insertFavoriteEntries: InsertFavoriteEntries = Injekt.get(),
+    private val getFavorites: GetFavorites,
+    private val getCategories: GetCategories,
+    private val getFavoriteEntries: GetFavoriteEntries,
+    private val upsertFavoriteEntries: UpsertFavoriteEntries,
+    private val deleteSpecificFavoriteEntries: DeleteSpecificFavoriteEntries,
+    private val replaceFavoriteEntries: ReplaceFavoriteEntries,
 ) {
 
     suspend fun getChangedDbEntries() = getFavorites.await()
@@ -40,12 +47,23 @@ class LocalFavoritesStorage(
         .asFlow()
         .map {
             it.fav to it.manga.toDomainManga(EXH_SOURCE_ID).copy(
-                favorite = true,
-                dateAdded = System.currentTimeMillis(),
+                favoriteAt = Clock.System.now(),
             )
         }
         .parseToFavoriteEntries()
         .getChangedEntries()
+
+    suspend fun checkpointAdditions(entries: List<FavoriteEntry>) {
+        if (entries.isNotEmpty()) {
+            upsertFavoriteEntries.await(entries)
+        }
+    }
+
+    suspend fun checkpointRemovals(entries: List<FavoriteEntry>) {
+        if (entries.isNotEmpty()) {
+            deleteSpecificFavoriteEntries.await(entries)
+        }
+    }
 
     suspend fun snapshotEntries() {
         val dbMangas = getFavorites.await()
@@ -53,52 +71,30 @@ class LocalFavoritesStorage(
             .loadDbCategories()
             .parseToFavoriteEntries()
 
-        // Delete old snapshot
-        deleteFavoriteEntries.await()
-
-        // Insert new snapshots
-        insertFavoriteEntries.await(dbMangas.toList())
-    }
-
-    suspend fun clearSnapshots() {
-        deleteFavoriteEntries.await()
+        replaceFavoriteEntries.await(dbMangas.toList())
     }
 
     private suspend fun Flow<FavoriteEntry>.getChangedEntries(): ChangeSet {
         val terminated = toList()
+        val (databaseEntries, alternatives) = getFavoriteEntries.await()
 
-        val databaseEntries = getFavoriteEntries.await()
+        val components = GalleryComponents(terminated + databaseEntries, alternatives)
+        val terminatedByGallery = terminated.groupBy { components.find(it) }
+        val databaseByGallery = databaseEntries.groupBy { components.find(it) }
 
-        val added = terminated.groupBy { it.gid to it.token }
-            .filter { (_, values) ->
-                values.all { queryListForEntry(databaseEntries, it) == null }
-            }
+        val added = terminatedByGallery
+            .filter { (gallery, entries) -> !sharesCategory(entries, databaseByGallery[gallery]) }
             .map { it.value.first() }
 
-        val removed = databaseEntries
-            .groupBy { it.gid to it.token }
-            .filter { (_, values) ->
-                values.all { queryListForEntry(terminated, it) == null }
-            }
+        val removed = databaseByGallery
+            .filter { (gallery, entries) -> !sharesCategory(entries, terminatedByGallery[gallery]) }
             .map { it.value.first() }
 
         return ChangeSet(added, removed)
     }
 
-    private fun FavoriteEntry.urlEquals(other: FavoriteEntry) = (gid == other.gid && token == other.token) ||
-        (otherGid != null && otherToken != null && (otherGid == other.gid && otherToken == other.token)) ||
-        (other.otherGid != null && other.otherToken != null && (gid == other.otherGid && token == other.otherToken)) ||
-        (
-            otherGid != null &&
-                otherToken != null &&
-                other.otherGid != null &&
-                other.otherToken != null &&
-                otherGid == other.otherGid &&
-                otherToken == other.otherToken
-            )
-
-    private fun queryListForEntry(list: List<FavoriteEntry>, entry: FavoriteEntry) =
-        list.find { it.urlEquals(entry) && it.category == entry.category }
+    private fun sharesCategory(entries: List<FavoriteEntry>, other: List<FavoriteEntry>?) =
+        other?.any { candidate -> entries.any { it.category == candidate.category } } == true
 
     private suspend fun Flow<Manga>.loadDbCategories(): Flow<Pair<Int, Manga>> {
         val dbCategories = getCategories.await()
@@ -135,6 +131,48 @@ class LocalFavoritesStorage(
 
     companion object {
         const val MAX_CATEGORIES = 9
+    }
+
+    /**
+     * Groups gallery ids (gid, token) into connected components, following
+     * alternative ids transitively so chained merges resolve to one gallery.
+     */
+    private class GalleryComponents(
+        entries: List<FavoriteEntry>,
+        alternatives: List<FavoriteEntryAlternative>,
+    ) {
+        private val parentOf = mutableMapOf<Pair<String, String>, Pair<String, String>>()
+
+        init {
+            entries.forEach { entry ->
+                parentOf.getOrPut(entry.gid to entry.token) { entry.gid to entry.token }
+            }
+            alternatives.forEach { alternative ->
+                val id = alternative.gid to alternative.token
+                val otherId = alternative.otherGid to alternative.otherToken
+                parentOf.getOrPut(id) { id }
+                parentOf.getOrPut(otherId) { otherId }
+                union(id, otherId)
+            }
+        }
+
+        fun find(entry: FavoriteEntry): Pair<String, String> = find(entry.gid to entry.token)
+
+        private fun find(id: Pair<String, String>): Pair<String, String> {
+            val parent = parentOf[id] ?: return id
+            if (parent == id) return id
+            val root = find(parent)
+            parentOf[id] = root
+            return root
+        }
+
+        private fun union(a: Pair<String, String>, b: Pair<String, String>) {
+            val rootA = find(a)
+            val rootB = find(b)
+            if (rootA != rootB) {
+                parentOf[rootA] = rootB
+            }
+        }
     }
 }
 

@@ -15,11 +15,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import uy.kohesive.injekt.injectLazy
 import java.util.UUID
 
-class MangaPlusHandler(currentClient: OkHttpClient) {
-    val json: Json by injectLazy()
+/**
+ * SY-specific file
+ */
+class MangaPlusHandler(currentClient: OkHttpClient, private val json: Json, lang: String) {
+
+    private val clang = when (lang.lowercase()) {
+        "es" -> "esp"
+        "fr" -> "fra"
+        "id" -> "ind"
+        "pt-br" -> "ptb"
+        else -> "eng"
+    }
 
     val headers = Headers.Builder()
         .add("Origin", WEB_URL)
@@ -43,7 +52,7 @@ class MangaPlusHandler(currentClient: OkHttpClient) {
             .set("Referer", "$WEB_URL/viewer/$chapterId")
             .build()
 
-        val url = "$API_URL/manga_viewer".toHttpUrl().newBuilder()
+        val url = "$API_URL/manga_viewer_v3".toHttpUrl().newBuilder()
             .addQueryParameter("chapter_id", chapterId)
             .addQueryParameter("split", "yes")
             .addQueryParameter(
@@ -54,7 +63,7 @@ class MangaPlusHandler(currentClient: OkHttpClient) {
                     "super_high"
                 },
             )
-            .addQueryParameter("format", "json")
+            .addQueryParameter("clang", clang)
             .toString()
 
         return GET(url, newHeaders)
@@ -67,13 +76,14 @@ class MangaPlusHandler(currentClient: OkHttpClient) {
             throw Exception("error getting images")
         }
 
-        val referer = response.request.header("Referer")!!
+        val viewer = result.success.mangaViewer!!
+        val viewToken = viewer.viewToken.orEmpty()
 
-        return result.success.mangaViewer!!.pages
+        return viewer.pages
             .mapNotNull(MangaPlusPage::mangaPage)
             .mapIndexed { i, page ->
                 val encryptionKey = if (page.encryptionKey == null) "" else "#${page.encryptionKey}"
-                Page(i, referer, page.imageUrl + encryptionKey)
+                Page(i, viewToken, page.imageUrl + encryptionKey)
             }
     }
 

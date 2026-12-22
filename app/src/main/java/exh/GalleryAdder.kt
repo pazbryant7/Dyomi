@@ -2,12 +2,14 @@ package exh
 
 import android.content.Context
 import androidx.core.net.toUri
+import dev.zacsweers.metro.Inject
 import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.source.online.UrlImportableSource
 import eu.kanade.tachiyomi.source.online.all.EHentai
 import exh.log.xLogStack
 import exh.source.getMainSource
+import kotlinx.coroutines.CancellationException
 import mihon.domain.source.interactor.UpdateMangaFromRemote
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.chapter.interactor.GetChapter
@@ -17,30 +19,37 @@ import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.sy.SYMR
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import kotlin.time.Clock
 
+/**
+ * SY-specific file
+ */
+@Inject
 class GalleryAdder(
-    private val getManga: GetManga = Injekt.get(),
-    private val updateManga: UpdateManga = Injekt.get(),
-    private val updateMangaFromRemote: UpdateMangaFromRemote = Injekt.get(),
-    private val networkToLocalManga: NetworkToLocalManga = Injekt.get(),
-    private val getChapter: GetChapter = Injekt.get(),
-    private val sourceManager: SourceManager = Injekt.get(),
+    private val getManga: GetManga,
+    private val updateManga: UpdateManga,
+    private val updateMangaFromRemote: UpdateMangaFromRemote,
+    private val networkToLocalManga: NetworkToLocalManga,
+    private val getChapter: GetChapter,
+    private val sourceManager: SourceManager,
+    private val sourcePreferences: SourcePreferences,
 ) {
 
-    private val filters: Pair<Set<String>, Set<Long>> = Injekt.get<SourcePreferences>().run {
-        enabledLanguages.get() to disabledSources.get().map { it.toLong() }.toSet()
-    }
+    private val filters: Pair<Set<String>, Set<Long>>
+        get() = sourcePreferences.run {
+            enabledLanguages.get() to disabledSources.get().map { it.toLong() }.toSet()
+        }
 
     private val Pair<Set<String>, Set<Long>>.enabledLangs
         get() = first
     private val Pair<Set<String>, Set<Long>>.disabledSources
         get() = second
 
-    private val logger = xLogStack()
+    private val logger by lazy {
+        xLogStack()
+    }
 
-    fun pickSource(url: String): List<UrlImportableSource> {
+    suspend fun pickSource(url: String): List<UrlImportableSource> {
         val uri = url.toUri()
         return sourceManager.getVisibleSources()
             .mapNotNull { it.getMainSource<UrlImportableSource>() }
@@ -75,6 +84,8 @@ class GalleryAdder(
                     } else {
                         return GalleryAddEvent.Fail.UnknownSource(url, context)
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     logger.e(context.stringResource(SYMR.strings.gallery_adder_source_uri_must_match), e)
                     return GalleryAddEvent.Fail.UnknownType(url, context)
@@ -87,6 +98,8 @@ class GalleryAdder(
                             it.id !in filters.disabledSources &&
                             try {
                                 it.matchesUri(uri)
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 false
                             }
@@ -95,6 +108,8 @@ class GalleryAdder(
 
             val realChapterUrl = try {
                 source.mapUrlToChapterUrl(uri)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.e(context.stringResource(SYMR.strings.gallery_adder_uri_map_to_chapter_error), e)
                 null
@@ -103,6 +118,8 @@ class GalleryAdder(
             val cleanedChapterUrl = if (realChapterUrl != null) {
                 try {
                     source.cleanChapterUrl(realChapterUrl)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     logger.e(context.stringResource(SYMR.strings.gallery_adder_uri_clean_error), e)
                     null
@@ -120,6 +137,8 @@ class GalleryAdder(
             // Map URL to manga URL
             val realMangaUrl = try {
                 chapterMangaUrl ?: source.mapUrlToMangaUrl(uri)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.e(context.stringResource(SYMR.strings.gallery_adder_uri_map_to_gallery_error), e)
                 null
@@ -128,6 +147,8 @@ class GalleryAdder(
             // Clean URL
             val cleanedMangaUrl = try {
                 source.cleanMangaUrl(realMangaUrl)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.e(context.stringResource(SYMR.strings.gallery_adder_uri_clean_error), e)
                 null
@@ -155,7 +176,7 @@ class GalleryAdder(
 
             if (fav) {
                 updateManga.awaitUpdateFavorite(manga.id, true)
-                manga = manga.copy(favorite = true)
+                manga = manga.copy(favoriteAt = Clock.System.now())
             }
 
             return if (cleanedChapterUrl != null) {
@@ -168,6 +189,8 @@ class GalleryAdder(
             } else {
                 GalleryAddEvent.Success(url, manga, context)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             logger.w(context.stringResource(SYMR.strings.gallery_adder_could_not_add_gallery, url), e)
 

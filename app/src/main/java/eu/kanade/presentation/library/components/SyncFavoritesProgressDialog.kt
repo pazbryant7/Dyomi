@@ -19,6 +19,9 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.sy.SYMR
 import kotlin.time.Duration.Companion.seconds
 
+/**
+ * SY-specific file
+ */
 data class SyncFavoritesProgressProperties(
     val title: String,
     val text: String,
@@ -33,6 +36,7 @@ fun SyncFavoritesProgressDialog(
     status: FavoritesSyncStatus,
     setStatusIdle: () -> Unit,
     openManga: (Long) -> Unit,
+    cancelSync: () -> Unit,
 ) {
     val context = LocalContext.current
     val properties by produceState<SyncFavoritesProgressProperties?>(initialValue = null, status) {
@@ -81,6 +85,12 @@ fun SyncFavoritesProgressDialog(
                 positiveButton = setStatusIdle,
             )
             is FavoritesSyncStatus.Idle -> value = null
+            is FavoritesSyncStatus.Cancelled -> value = SyncFavoritesProgressProperties(
+                title = context.stringResource(SYMR.strings.favorites_sync_cancelled),
+                text = context.stringResource(SYMR.strings.favorites_sync_cancelled_message),
+                positiveButtonText = context.stringResource(MR.strings.action_ok),
+                positiveButton = setStatusIdle,
+            )
             is FavoritesSyncStatus.Initializing -> {
                 value = SyncFavoritesProgressProperties(
                     title = context.stringResource(SYMR.strings.favorites_syncing),
@@ -157,6 +167,8 @@ fun SyncFavoritesProgressDialog(
                         FavoritesSyncStatus.Processing.CleaningUp ->
                             context.stringResource(SYMR.strings.favorites_sync_cleaning_up)
                     },
+                    negativeButtonText = context.stringResource(MR.strings.action_cancel),
+                    negativeButton = cancelSync,
                 )
                 value = properties
                 if (

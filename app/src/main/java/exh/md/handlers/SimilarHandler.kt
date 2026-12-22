@@ -7,10 +7,15 @@ import exh.md.dto.SimilarMangaDto
 import exh.md.service.MangaDexService
 import exh.md.service.SimilarService
 import exh.md.utils.MangaDexRelation
+import exh.md.utils.MdConstants
 import exh.md.utils.MdUtil
 import exh.metadata.metadata.MangaDexSearchMetadata
-import tachiyomi.core.common.util.lang.withIOContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/**
+ * SY-specific file
+ */
 class SimilarHandler(
     private val lang: String,
     private val service: MangaDexService,
@@ -18,7 +23,7 @@ class SimilarHandler(
 ) {
 
     suspend fun getSimilar(manga: SManga): MetadataMangasPage {
-        val similarDto = withIOContext { similarService.getSimilarManga(MdUtil.getMangaId(manga.url)) }
+        val similarDto = withContext(Dispatchers.IO) { similarService.getSimilarManga(MdUtil.getMangaId(manga.url)) }
         return similarDtoToMangaListPage(similarDto)
     }
 
@@ -42,7 +47,7 @@ class SimilarHandler(
     }
 
     suspend fun getRelated(manga: SManga): MetadataMangasPage {
-        val relatedListDto = withIOContext { service.relatedManga(MdUtil.getMangaId(manga.url)) }
+        val relatedListDto = withContext(Dispatchers.IO) { service.relatedManga(MdUtil.getMangaId(manga.url)) }
         return relatedDtoToMangaListPage(relatedListDto)
     }
 
@@ -50,8 +55,11 @@ class SimilarHandler(
         relatedListDto: RelationListDto,
     ): MetadataMangasPage {
         val ids = relatedListDto.data
-            .mapNotNull { it.relationships.firstOrNull() }
+            .sortedBy { MdConstants.relatedMangaOrder.indexOf(it.attributes.relation).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE }
+            .flatMap { it.relationships }
             .map { it.id }
+            .distinct()
+            .take(MdConstants.relatedMangaLimit)
 
         val mangaList = service.viewMangas(ids).data.map {
             MdUtil.createMangaEntry(it, lang)

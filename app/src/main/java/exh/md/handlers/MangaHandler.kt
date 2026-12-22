@@ -7,28 +7,32 @@ import exh.md.dto.ChapterDataDto
 import exh.md.service.MangaDexService
 import exh.md.utils.MdConstants
 import exh.md.utils.MdUtil
-import exh.md.utils.mdListCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import rx.Observable
 import tachiyomi.core.common.util.lang.runAsObservable
-import tachiyomi.core.common.util.lang.withIOContext
 
+/**
+ * SY-specific file
+ */
 class MangaHandler(
     private val lang: String,
+    private val allLanguages: Boolean,
     private val service: MangaDexService,
     private val apiMangaParser: ApiMangaParser,
 ) {
     suspend fun getMangaDetails(
         manga: SManga,
-        sourceId: Long,
         coverQuality: String,
         tryUsingFirstVolumeCover: Boolean,
         altTitlesInDesc: Boolean,
         finalChapterInDesc: Boolean,
         preferExtensionLangTitle: Boolean,
+        romanized: Boolean,
     ): SManga {
         return coroutineScope {
             val mangaId = MdUtil.getMangaId(manga.url)
@@ -48,7 +52,6 @@ class MangaHandler(
             }
             apiMangaParser.parseToManga(
                 manga,
-                sourceId,
                 responseData,
                 simpleChapters.await(),
                 statistics.await(),
@@ -57,28 +60,29 @@ class MangaHandler(
                 altTitlesInDesc,
                 finalChapterInDesc,
                 preferExtensionLangTitle,
+                romanized,
             )
         }
     }
 
     fun fetchMangaDetailsObservable(
         manga: SManga,
-        sourceId: Long,
         coverQuality: String,
         tryUsingFirstVolumeCover: Boolean,
         altTitlesInDesc: Boolean,
         finalChapterInDesc: Boolean,
         preferExtensionLangTitle: Boolean,
+        romanized: Boolean,
     ): Observable<SManga> {
         return runAsObservable {
             getMangaDetails(
                 manga,
-                sourceId,
                 coverQuality,
                 tryUsingFirstVolumeCover,
                 altTitlesInDesc,
                 finalChapterInDesc,
                 preferExtensionLangTitle,
+                romanized,
             )
         }
     }
@@ -87,25 +91,27 @@ class MangaHandler(
         manga: SManga,
         blockedGroups: String,
         blockedUploaders: String,
+        includeUnavailable: Boolean,
     ): Observable<List<SChapter>> = runAsObservable {
-        getChapterList(manga, blockedGroups, blockedUploaders)
+        getChapterList(manga, blockedGroups, blockedUploaders, includeUnavailable)
     }
 
-    suspend fun getChapterList(manga: SManga, blockedGroups: String, blockedUploaders: String): List<SChapter> {
-        return withIOContext {
-            val results = mdListCall {
-                service.viewChapters(
-                    MdUtil.getMangaId(manga.url),
-                    lang,
-                    it,
-                    blockedGroups,
-                    blockedUploaders,
-                )
+    suspend fun getChapterList(manga: SManga, blockedGroups: String, blockedUploaders: String, includeUnavailable: Boolean): List<SChapter> {
+        return withContext(Dispatchers.IO) {
+            val mangaId = MdUtil.getMangaId(manga.url)
+            val translatedLanguage = if (allLanguages) null else lang
+
+            val firstPage = service.viewChapters(mangaId, translatedLanguage, 0, blockedGroups, blockedUploaders, includeUnavailable)
+            val otherPages = (firstPage.limit until firstPage.total step firstPage.limit).map { offset ->
+                async {
+                    service.viewChapters(mangaId, translatedLanguage, offset, blockedGroups, blockedUploaders, includeUnavailable).data
+                }
             }
+            val results = firstPage.data + otherPages.awaitAll().flatten()
 
             val groupMap = getGroupMap(results)
 
-            apiMangaParser.chapterListParse(results, groupMap)
+            apiMangaParser.chapterListParse(results, groupMap, includeUnavailable)
         }
     }
 
@@ -117,27 +123,27 @@ class MangaHandler(
     }
 
     suspend fun fetchRandomMangaId(): String {
-        return withIOContext {
+        return withContext(Dispatchers.IO) {
             service.randomManga().data.id
         }
     }
 
     suspend fun getMangaFromChapterId(chapterId: String): String? {
-        return withIOContext {
+        return withContext(Dispatchers.IO) {
             apiMangaParser.chapterParseForMangaId(service.viewChapter(chapterId))
         }
     }
 
     suspend fun getMangaMetadata(
         track: Track,
-        sourceId: Long,
         coverQuality: String,
         tryUsingFirstVolumeCover: Boolean,
         altTitlesInDesc: Boolean,
         finalChapterInDesc: Boolean,
         preferExtensionLangTitle: Boolean,
+        romanized: Boolean,
     ): SManga {
-        return withIOContext {
+        return withContext(Dispatchers.IO) {
             val mangaId = MdUtil.getMangaId(track.tracking_url)
             val response = service.viewManga(mangaId)
             val coverFileName = if (tryUsingFirstVolumeCover) {
@@ -149,7 +155,6 @@ class MangaHandler(
                 SManga.create().apply {
                     url = track.tracking_url
                 },
-                sourceId,
                 response,
                 emptyList(),
                 null,
@@ -158,6 +163,7 @@ class MangaHandler(
                 altTitlesInDesc,
                 finalChapterInDesc,
                 preferExtensionLangTitle,
+                romanized,
             )
         }
     }

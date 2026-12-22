@@ -3,6 +3,9 @@ package exh.md.dto
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
+/**
+ * SY-specific file
+ */
 @Serializable
 data class MangaListDto(
     override val limit: Int,
@@ -45,6 +48,7 @@ data class MangaAttributesDto(
 data class TagDto(
     val id: String,
     val attributes: TagAttributesDto,
+    val group: String = "",
 )
 
 @Serializable
@@ -62,6 +66,7 @@ data class RelationshipDto(
 @Serializable
 data class IncludesAttributesDto(
     val name: String? = null,
+    val username: String? = null,
     val fileName: String? = null,
 )
 
@@ -117,6 +122,7 @@ data class CoverDto(
 @Serializable
 data class CoverAttributesDto(
     val fileName: String,
+    val locale: String?,
 )
 
 @Serializable

@@ -24,11 +24,12 @@ import okio.Path.Companion.toOkioPath
 import okio.Source
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.source.service.SourceManager
-import uy.kohesive.injekt.injectLazy
 import java.io.File
 import java.io.IOException
 
 /**
+ * SY-specific file
+ *
  * A [Fetcher] that fetches page preview image for [PagePreview] object.
  *
  * Disk caching is handled by [PagePreviewCache], otherwise
@@ -38,11 +39,10 @@ import java.io.IOException
 class PagePreviewFetcher(
     private val page: PagePreview,
     private val options: Options,
-    private val pagePreviewFile: () -> File,
-    private val isInCache: () -> Boolean,
-    private val writeToCache: (Source) -> Unit,
+    private val cachedFile: suspend () -> File?,
+    private val writeToCache: suspend (Source) -> File,
     private val diskCacheKeyLazy: Lazy<String>,
-    private val sourceLazy: Lazy<PagePreviewSource?>,
+    private val getSource: suspend () -> PagePreviewSource?,
     private val callFactoryLazy: Lazy<Call.Factory>,
     private val imageLoader: ImageLoader,
 ) : Fetcher {
@@ -67,8 +67,8 @@ class PagePreviewFetcher(
     }
 
     private suspend fun httpLoader(): FetchResult {
-        if (isInCache() && options.diskCachePolicy.readEnabled) {
-            return fileLoader(pagePreviewFile())
+        if (options.diskCachePolicy.readEnabled) {
+            cachedFile()?.let { return fileLoader(it) }
         }
         var snapshot = readFromDiskCache()
         try {
@@ -95,12 +95,14 @@ class PagePreviewFetcher(
                 // Read from page preview cache after page preview updated
                 val responsePagePreviewCache = writeResponseToPagePreviewCache(response)
                 if (responsePagePreviewCache != null) {
+                    response.close()
                     return fileLoader(responsePagePreviewCache)
                 }
 
                 // Read from disk cache
                 snapshot = writeToDiskCache(response)
                 if (snapshot != null) {
+                    response.close()
                     return SourceFetchResult(
                         source = snapshot.toImageSource(),
                         mimeType = "image/*",
@@ -125,9 +127,10 @@ class PagePreviewFetcher(
     }
 
     private suspend fun executeNetworkRequest(): Response {
-        val response = sourceLazy.value?.fetchPreviewImage(
+        val source = getSource()
+        val response = source?.fetchPreviewImage(
             page.getPagePreviewInfo(), getCacheControl(),
-        ) ?: callFactoryLazy.value.newCall(newRequest()).await()
+        ) ?: callFactoryLazy.value.newCall(newRequest(source)).await()
         if (!response.isSuccessful && response.code != HTTP_NOT_MODIFIED) {
             response.close()
             throw IOException(response.message)
@@ -148,11 +151,11 @@ class PagePreviewFetcher(
         }
     }
 
-    private fun newRequest(): Request {
+    private fun newRequest(source: PagePreviewSource?): Request {
         val request = Request.Builder().apply {
             url(page.imageUrl)
 
-            val sourceHeaders = (sourceLazy.value as? HttpSource)?.headers
+            val sourceHeaders = (source as? HttpSource)?.headers
             if (sourceHeaders != null) {
                 headers(sourceHeaders)
             }
@@ -163,18 +166,12 @@ class PagePreviewFetcher(
         return request.build()
     }
 
-    private fun moveSnapshotToPagePreviewCache(snapshot: DiskCache.Snapshot): File? {
+    private suspend fun moveSnapshotToPagePreviewCache(snapshot: DiskCache.Snapshot): File? {
         return try {
             imageLoader.diskCache?.run {
-                fileSystem.source(snapshot.data).use { input ->
-                    writeSourceToPagePreviewCache(input)
-                }
+                val file = fileSystem.source(snapshot.data).use { input -> writeToCache(input) }
                 remove(diskCacheKey)
-            }
-            return if (isInCache()) {
-                pagePreviewFile()
-            } else {
-                null
+                file
             }
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Failed to write snapshot data to page preview cache $diskCacheKey" }
@@ -182,25 +179,14 @@ class PagePreviewFetcher(
         }
     }
 
-    private fun writeResponseToPagePreviewCache(response: Response): File? {
+    private suspend fun writeResponseToPagePreviewCache(response: Response): File? {
         if (!options.diskCachePolicy.writeEnabled) return null
         return try {
-            response.peekBody(Long.MAX_VALUE).source().use { input ->
-                writeSourceToPagePreviewCache(input)
-            }
-            return if (isInCache()) {
-                pagePreviewFile()
-            } else {
-                null
-            }
+            response.peekBody(Long.MAX_VALUE).source().use { input -> writeToCache(input) }
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Failed to write response data to page preview cache $diskCacheKey" }
             null
         }
-    }
-
-    private fun writeSourceToPagePreviewCache(input: Source) {
-        writeToCache(input)
     }
 
     private fun readFromDiskCache(): DiskCache.Snapshot? {
@@ -237,20 +223,18 @@ class PagePreviewFetcher(
 
     class Factory(
         private val callFactoryLazy: Lazy<Call.Factory>,
+        private val pagePreviewCache: PagePreviewCache,
+        private val sourceManager: SourceManager,
     ) : Fetcher.Factory<PagePreview> {
-
-        private val pagePreviewCache: PagePreviewCache by injectLazy()
-        private val sourceManager: SourceManager by injectLazy()
 
         override fun create(data: PagePreview, options: Options, imageLoader: ImageLoader): Fetcher {
             return PagePreviewFetcher(
                 page = data,
                 options = options,
-                pagePreviewFile = { pagePreviewCache.getImageFile(data.imageUrl) },
-                isInCache = { pagePreviewCache.isImageInCache(data.imageUrl) },
-                writeToCache = { pagePreviewCache.putImageToCache(data.imageUrl, it) },
+                cachedFile = { pagePreviewCache.getImageFile(data.cacheKey) },
+                writeToCache = { pagePreviewCache.putImage(data.cacheKey, it) },
                 diskCacheKeyLazy = lazy { imageLoader.components.key(data, options)!! },
-                sourceLazy = lazy { sourceManager.get(data.source)?.getMainSource<PagePreviewSource>() },
+                getSource = { sourceManager.get(data.source)?.getMainSource<PagePreviewSource>() },
                 callFactoryLazy = callFactoryLazy,
                 imageLoader = imageLoader,
             )

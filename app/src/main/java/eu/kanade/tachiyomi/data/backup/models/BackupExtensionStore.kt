@@ -1,19 +1,27 @@
 package eu.kanade.tachiyomi.data.backup.models
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.protobuf.ProtoNumber
 import mihon.domain.extension.model.ExtensionStore
 
 @Serializable
 class BackupExtensionStore(
-    @ProtoNumber(1) var indexUrl: String,
-    @ProtoNumber(2) var name: String,
-    @ProtoNumber(3) var badgeLabel: String?,
-    @ProtoNumber(5) var signingKey: String,
-    @ProtoNumber(4) var contactWebsite: String,
-    @ProtoNumber(6) var contactDiscord: String?,
-    @ProtoNumber(7) var isLegacy: Boolean?,
-    @ProtoNumber(8) var extensionListUrl: String?,
+    // SY -->
+    @EncodeDefault
+    @ProtoNumber(1) var indexUrl: String = "",
+    @EncodeDefault
+    @ProtoNumber(2) var name: String = "",
+    @ProtoNumber(3) var badgeLabel: String? = null,
+    @EncodeDefault
+    @ProtoNumber(5) var signingKey: String = "",
+    @EncodeDefault
+    @ProtoNumber(4) var contactWebsite: String = "",
+    @ProtoNumber(6) var contactDiscord: String? = null,
+    @ProtoNumber(7) var isLegacy: Boolean? = null,
+    @ProtoNumber(8) var extensionListUrl: String? = null,
+    @ProtoNumber(9) var iconUrl: String? = null,
+    // SY <--
 )
 
 val backupExtensionStoreMapper = { store: ExtensionStore ->
@@ -26,5 +34,6 @@ val backupExtensionStoreMapper = { store: ExtensionStore ->
         contactDiscord = store.contact.discord,
         isLegacy = store.isLegacy,
         extensionListUrl = store.extensionListUrl,
+        iconUrl = store.iconUrl,
     )
 }

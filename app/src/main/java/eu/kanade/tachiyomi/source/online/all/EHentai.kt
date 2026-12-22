@@ -5,6 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.core.net.toUri
+import ca.mpreg.imagedecoder.ImageDecoder
+import dev.zacsweers.metro.Assisted
+import dev.zacsweers.metro.AssistedFactory
+import dev.zacsweers.metro.AssistedInject
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.asObservableSuccess
 import eu.kanade.tachiyomi.network.await
@@ -27,7 +31,9 @@ import eu.kanade.tachiyomi.source.online.MetadataSource
 import eu.kanade.tachiyomi.source.online.NamespaceSource
 import eu.kanade.tachiyomi.source.online.UrlImportableSource
 import eu.kanade.tachiyomi.util.asJsoup
+import exh.GalleryAdder
 import exh.debug.DebugToggles
+import exh.debug.isEnabled
 import exh.eh.EHTags
 import exh.eh.EHentaiUpdateHelper
 import exh.eh.EHentaiUpdateWorkerConstants
@@ -49,7 +55,6 @@ import exh.source.ExhPreferences
 import exh.ui.login.EhLoginActivity
 import exh.util.UriFilter
 import exh.util.UriGroup
-import exh.util.asObservableWithAsyncStacktrace
 import exh.util.dropBlank
 import exh.util.ignore
 import exh.util.nullIfBlank
@@ -57,8 +62,10 @@ import exh.util.trimAll
 import exh.util.trimOrNull
 import exh.util.urlImportFetchSearchManga
 import exh.util.urlImportFetchSearchMangaSuspend
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -78,33 +85,47 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 import rx.Observable
+import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.util.lang.runAsObservable
-import tachiyomi.core.common.util.lang.withIOContext
-import uy.kohesive.injekt.injectLazy
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
+/**
+ * SY-specific file
+ */
 // TODO Consider gallery updating when doing tabbed browsing
+@AssistedInject
 class EHentai(
-    override val id: Long,
-    val exh: Boolean,
+    @Assisted override val id: Long,
+    @Assisted val exh: Boolean,
     val context: Context,
+    private val galleryAdder: GalleryAdder,
+    private val exhPreferences: ExhPreferences,
+    private val updateHelper: EHentaiUpdateHelper,
+    private val preferenceStore: PreferenceStore,
 ) : HttpSource(),
     MetadataSource<EHentaiSearchMetadata, Document>,
     UrlImportableSource,
     NamespaceSource,
     PagePreviewSource {
+    @AssistedFactory
+    fun interface Factory {
+        fun create(id: Long, exh: Boolean): EHentai
+    }
+
     override val metaClass = EHentaiSearchMetadata::class
 
     private val domain: String
@@ -119,9 +140,6 @@ class EHentai(
 
     override val lang = "all"
     override val supportsLatest = true
-
-    private val exhPreferences: ExhPreferences by injectLazy()
-    private val updateHelper: EHentaiUpdateHelper by injectLazy()
 
     /**
      * Gallery list entry
@@ -276,7 +294,6 @@ class EHentai(
     private fun getDateTag(element: Element?): Long? {
         val text = element?.text()?.nullIfBlank()
         return if (text != null) {
-            println(text)
             val date = ZonedDateTime.parse(text, MetadataUtil.EX_DATE_FORMAT.withZone(ZoneOffset.UTC))
             date?.toInstant()?.toEpochMilli()
         } else {
@@ -353,8 +370,6 @@ class EHentai(
         SMangaUpdate(mangaDetails?.await() ?: manga, chapterDetails?.await() ?: chapters)
     }
 
-    suspend fun getChapterList(manga: SManga): List<SChapter> = getChapterList(manga) {}
-
     suspend fun getChapterList(manga: SManga, throttleFunc: suspend () -> Unit): List<SChapter> {
         // Pull all the way to the root gallery
         // We can't do this with RxJava or we run into stack overflows on shit like this:
@@ -411,7 +426,7 @@ class EHentai(
             scanlator = EHentaiSearchMetadata.galleryId(location),
         )
         // Build and append the rest of the galleries
-        return if (DebugToggles.INCLUDE_ONLY_ROOT_WHEN_LOADING_EXH_VERSIONS.enabled) {
+        return if (DebugToggles.INCLUDE_ONLY_ROOT_WHEN_LOADING_EXH_VERSIONS.isEnabled(preferenceStore)) {
             listOf(self)
         } else {
             newDisplay.mapIndexed { index, newGallery ->
@@ -432,42 +447,21 @@ class EHentai(
         }
     }
 
-    @Deprecated("Use the 1.x API instead", replaceWith = ReplaceWith("getChapterList"))
-    @Suppress("DEPRECATION")
-    override fun fetchChapterList(manga: SManga) = fetchChapterList(manga) {}
-
-    @Deprecated("Use the 1.x API instead", replaceWith = ReplaceWith("getChapterList"))
-    fun fetchChapterList(manga: SManga, throttleFunc: suspend () -> Unit) = runAsObservable {
-        getChapterList(manga, throttleFunc)
+    override suspend fun getPageList(chapter: SChapter): List<Page> {
+        val urls = mutableListOf<String>()
+        var nextUrl: String? = baseUrl + chapter.url
+        while (nextUrl != null) {
+            val document = client.newCall(chapterPageRequest(nextUrl)).awaitSuccess().asJsoup()
+            urls += parseChapterPage(document)
+            nextUrl = nextPageUrl(document)
+        }
+        return urls.mapIndexed { index, url -> Page(index, url) }
     }
 
     @Deprecated("Use the 1.x API instead", replaceWith = ReplaceWith("getPageList"))
     override fun fetchPageList(
         chapter: SChapter,
-    ): Observable<List<Page>> = fetchChapterPage(chapter, baseUrl + chapter.url)
-        .map {
-            it.mapIndexed { i, s ->
-                Page(i, s)
-            }
-        }!!
-
-    private fun fetchChapterPage(
-        chapter: SChapter,
-        np: String,
-        pastUrls: List<String> = emptyList(),
-    ): Observable<List<String>> {
-        val urls = ArrayList(pastUrls)
-        return chapterPageCall(np).flatMap {
-            val jsoup = it.asJsoup()
-            urls += parseChapterPage(jsoup)
-            val nextUrl = nextPageUrl(jsoup)
-            if (nextUrl != null) {
-                fetchChapterPage(chapter, nextUrl, urls)
-            } else {
-                Observable.just(urls)
-            }
-        }
-    }
+    ): Observable<List<Page>> = runAsObservable { getPageList(chapter) }
 
     private fun parseChapterPage(response: Element) = with(response) {
         select(".gdtm a").map {
@@ -479,9 +473,6 @@ class EHentai(
         ).sortedBy(Pair<Int, String>::first).map { it.second }
     }
 
-    private fun chapterPageCall(np: String): Observable<Response> {
-        return client.newCall(chapterPageRequest(np)).asObservableSuccess()
-    }
     private fun chapterPageRequest(np: String): Request {
         return exGet(url = np, additionalHeaders = headers)
     }
@@ -530,13 +521,13 @@ class EHentai(
     // Support direct URL importing
     @Deprecated("Use the non-RxJava API instead", replaceWith = ReplaceWith("getSearchManga"))
     override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> =
-        urlImportFetchSearchManga(context, query) {
+        urlImportFetchSearchManga(context, galleryAdder, query) {
             @Suppress("DEPRECATION")
             super<HttpSource>.fetchSearchManga(page, query, filters).checkValid()
         }
 
     override suspend fun getSearchManga(page: Int, query: String, filters: FilterList): MangasPage {
-        return urlImportFetchSearchMangaSuspend(context, query) {
+        return urlImportFetchSearchMangaSuspend(context, galleryAdder, query) {
             super<HttpSource>.getSearchManga(page, query, filters).checkValid()
         }
     }
@@ -627,53 +618,6 @@ class EHentai(
         }
     }
 
-    /**
-     * Returns an observable with the updated details for a manga. Normally it's not needed to
-     * override this method.
-     *
-     * @param manga the manga to be updated.
-     */
-    @Deprecated("Use the 1.x API instead", replaceWith = ReplaceWith("getMangaDetails"))
-    override fun fetchMangaDetails(manga: SManga): Observable<SManga> {
-        return client.newCall(mangaDetailsRequest(manga))
-            .asObservableWithAsyncStacktrace()
-            .flatMap { (stacktrace, response) ->
-                if (response.isSuccessful) {
-                    // Pull to most recent
-                    val doc = response.asJsoup()
-                    val newerGallery = doc.select("#gnd a").lastOrNull()
-                    val pre = if (
-                        newerGallery != null && DebugToggles.PULL_TO_ROOT_WHEN_LOADING_EXH_MANGA_DETAILS.enabled
-                    ) {
-                        manga.url = EHentaiSearchMetadata.normalizeUrl(newerGallery.attr("href"))
-                        client.newCall(mangaDetailsRequest(manga))
-                            .asObservableSuccess().map { it.asJsoup() }
-                    } else {
-                        Observable.just(doc)
-                    }
-
-                    pre.flatMap {
-                        @Suppress("DEPRECATION")
-                        parseToMangaCompletable(manga, it).andThen(
-                            Observable.just(
-                                manga.apply {
-                                    initialized = true
-                                },
-                            ),
-                        )
-                    }
-                } else {
-                    response.close()
-
-                    if (response.code == 404) {
-                        throw GalleryNotFoundException(stacktrace)
-                    } else {
-                        throw Exception("HTTP error ${response.code}", stacktrace)
-                    }
-                }
-            }
-    }
-
     suspend fun getMangaDetails(manga: SManga): SManga {
         val exception = Exception("Async stacktrace")
         val response = client.newCall(mangaDetailsRequest(manga)).await()
@@ -682,7 +626,7 @@ class EHentai(
             val doc = response.asJsoup()
             val newerGallery = doc.select("#gnd a").lastOrNull()
             val pre = if (
-                newerGallery != null && DebugToggles.PULL_TO_ROOT_WHEN_LOADING_EXH_MANGA_DETAILS.enabled
+                newerGallery != null && DebugToggles.PULL_TO_ROOT_WHEN_LOADING_EXH_MANGA_DETAILS.isEnabled(preferenceStore)
             ) {
                 val sManga = manga.copy(
                     url = EHentaiSearchMetadata.normalizeUrl(newerGallery.attr("href")),
@@ -723,6 +667,8 @@ class EHentai(
                 title = select("#gn").text().trimOrNull()
 
                 altTitle = select("#gj").text().trimOrNull()
+
+                useJapaneseTitle = exhPreferences.useJapaneseTitle.get()
 
                 thumbnailUrl = select("#gd1 div").attr("style").nullIfBlank()?.let {
                     it.substring(it.indexOf('(') + 1 until it.lastIndexOf(')'))
@@ -871,7 +817,7 @@ class EHentai(
         var favNames: List<String>? = null
 
         do {
-            val response2 = withIOContext {
+            val response2 = withContext(Dispatchers.IO) {
                 client.newCall(
                     exGet(
                         favoriteUrl,
@@ -881,6 +827,11 @@ class EHentai(
                 ).await()
             }
             val doc = response2.asJsoup()
+
+            // Invalid cookies answer with an empty body, which would parse as zero favorites and wipe the sync checkpoint
+            if (doc.selectFirst(".fp") == null) {
+                throw NotLoggedInException()
+            }
 
             // Parse favorites
             val parsed = extendedGenericMangaParse(doc)
@@ -949,20 +900,22 @@ class EHentai(
         .appendQueryParameter(param, value)
         .toString()
 
-    override val client = network.client.newBuilder()
-        .cookieJar(CookieJar.NO_COOKIES)
-        .addInterceptor { chain ->
-            val newReq = chain
-                .request()
-                .newBuilder()
-                .removeHeader("Cookie")
-                .addHeader("Cookie", cookiesHeader())
-                .build()
+    override val client by lazy {
+        network.client.newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .addInterceptor { chain ->
+                val newReq = chain
+                    .request()
+                    .newBuilder()
+                    .removeHeader("Cookie")
+                    .addHeader("Cookie", cookiesHeader())
+                    .build()
 
-            chain.proceed(newReq)
-        }
-        .addInterceptor(ThumbnailPreviewInterceptor())
-        .build()
+                chain.proceed(newReq)
+            }
+            .addInterceptor(ThumbnailPreviewInterceptor())
+            .build()
+    }
 
     // Filters
     override fun getFilterList(): FilterList {
@@ -1153,6 +1106,8 @@ class EHentai(
 
     class GalleryNotFoundException(cause: Throwable) : RuntimeException("Gallery not found!", cause)
 
+    class NotLoggedInException : RuntimeException("Not logged in — the ExHentai cookies are invalid or expired")
+
     // === URL IMPORT STUFF
 
     override val matchingHosts: List<String> = if (exh) {
@@ -1239,12 +1194,17 @@ class EHentai(
         ).awaitSuccess().asJsoup()
 
         val body = doc.body()
+        val galleryId = EHentaiSearchMetadata.galleryId(chapters.lastOrNull()?.url ?: manga.url)
         val previews = body
             .select("#gdt > div > div")
             .plus(body.select("#gdt > a"))
             .map {
                 val preview = parseNormalPreview(it)
-                PagePreviewInfo(preview.index, imageUrl = preview.toUrl())
+                PagePreviewInfo(
+                    preview.index,
+                    imageUrl = preview.toUrl(),
+                    cacheKey = preview.toCacheKey(galleryId),
+                )
             }
             .ifEmpty {
                 body.select("#gdt div a img")
@@ -1304,10 +1264,11 @@ class EHentai(
             .removePrefix("url(")
             .removeSuffix(")")
 
-        val widthOffset = background.first { it.startsWith("-") }
-            .removePrefix("-")
-            .removeSuffix("px")
-            .toInt()
+        val widthOffset = background.firstOrNull { it.startsWith("-") }
+            ?.removePrefix("-")
+            ?.removeSuffix("px")
+            ?.toInt()
+            ?: 0
 
         return EHentaiThumbnailPreview(url, width, height, widthOffset, index)
     }
@@ -1328,6 +1289,17 @@ class EHentai(
                 .toString()
         }
 
+        fun toCacheKey(galleryId: String): String {
+            return BLANK_PREVIEW_THUMB.toHttpUrl().newBuilder()
+                .addQueryParameter("gid", galleryId)
+                .addQueryParameter("width", width.toString())
+                .addQueryParameter("height", height.toString())
+                .addQueryParameter("widthOffset", widthOffset.toString())
+                .addQueryParameter("index", index.toString())
+                .build()
+                .toString()
+        }
+
         companion object {
             fun parseFromUrl(url: HttpUrl) = EHentaiThumbnailPreview(
                 imageUrl = url.queryParameter("imageUrl")!!,
@@ -1340,35 +1312,65 @@ class EHentai(
     }
 
     private class ThumbnailPreviewInterceptor : Interceptor {
+        // A sheet image backs every thumbnail on its page
+        private val decodedSheets = object : LinkedHashMap<String, Bitmap>(0, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean {
+                return size > MAX_DECODED_SHEETS
+            }
+        }
+
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
 
             if (request.url.host == THUMB_DOMAIN && request.url.pathSegments.contains(BLANK_THUMB)) {
                 val thumbnailPreview = EHentaiThumbnailPreview.parseFromUrl(request.url)
+                val cachedSheet = synchronized(decodedSheets) { decodedSheets[thumbnailPreview.imageUrl] }
+                if (cachedSheet != null) {
+                    return Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(cropToJpegBody(cachedSheet, thumbnailPreview))
+                        .build()
+                }
                 val response = chain.proceed(request.newBuilder().url(thumbnailPreview.imageUrl).build())
-                if (response.isSuccessful) {
-                    val body = ByteArrayOutputStream()
-                        .use {
-                            val bitmap = BitmapFactory.decodeStream(response.body.byteStream())
-                                ?: throw IOException("Null bitmap($thumbnailPreview)")
-                            Bitmap.createBitmap(
-                                bitmap,
-                                thumbnailPreview.widthOffset,
-                                0,
-                                thumbnailPreview.width.coerceAtMost(bitmap.width - thumbnailPreview.widthOffset),
-                                thumbnailPreview.height.coerceAtMost(bitmap.height),
-                            ).compress(Bitmap.CompressFormat.JPEG, 100, it)
-                            it.toByteArray()
-                        }
-                        .toResponseBody("image/jpeg".toMediaType())
-
-                    return response.newBuilder().body(body).build()
-                } else {
+                if (!response.isSuccessful) {
                     return response
                 }
+                val bitmap = try {
+                    response.body.use { body ->
+                        ImageDecoder.open(body.byteStream()).use {
+                            it.decodeToBitmap()
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (e is IOException) throw e
+
+                    throw IOException(e)
+                }
+
+                synchronized(decodedSheets) { decodedSheets[thumbnailPreview.imageUrl] = bitmap }
+                return response.newBuilder().body(cropToJpegBody(bitmap, thumbnailPreview)).build()
             }
 
             return chain.proceed(request)
+        }
+
+        private fun cropToJpegBody(bitmap: Bitmap, thumbnailPreview: EHentaiThumbnailPreview): ResponseBody {
+            val cropped = Bitmap.createBitmap(
+                bitmap,
+                thumbnailPreview.widthOffset,
+                0,
+                thumbnailPreview.width.coerceAtMost(bitmap.width - thumbnailPreview.widthOffset),
+                thumbnailPreview.height.coerceAtMost(bitmap.height),
+            )
+            return ByteArrayOutputStream()
+                .use {
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 85, it)
+                    it.toByteArray()
+                }
+                .toResponseBody("image/jpeg".toMediaType())
         }
     }
 
@@ -1380,6 +1382,7 @@ class EHentai(
         private const val THUMB_DOMAIN = "ehgt.org"
         private const val BLANK_THUMB = "blank.gif"
         private const val BLANK_PREVIEW_THUMB = "https://$THUMB_DOMAIN/g/$BLANK_THUMB"
+        private const val MAX_DECODED_SHEETS = 4
 
         private val MATCH_YEAR_REGEX = "^\\d{4}\$".toRegex()
         private val MATCH_SEEK_REGEX = "^\\d{2,4}-\\d{1,2}(-\\d{1,2})?".toRegex()

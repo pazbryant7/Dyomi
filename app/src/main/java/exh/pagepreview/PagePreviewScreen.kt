@@ -5,36 +5,41 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
-import cafe.adriel.voyager.core.model.rememberScreenModel
-import cafe.adriel.voyager.navigator.LocalNavigator
-import cafe.adriel.voyager.navigator.currentOrThrow
-import eu.kanade.presentation.util.Screen
+import dev.zacsweers.metrox.viewmodel.assistedMetroViewModel
+import eu.kanade.domain.manga.model.PagePreview
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import exh.pagepreview.components.PagePreviewScreen
+import mihon.core.navigation.LocalNavigator
 
-class PagePreviewScreen(private val mangaId: Long) : Screen() {
-
-    @Composable
-    override fun Content() {
-        val screenModel = rememberScreenModel { PagePreviewScreenModel(mangaId) }
-        val context = LocalContext.current
-        val state by screenModel.state.collectAsState()
-        val navigator = LocalNavigator.currentOrThrow
-        PagePreviewScreen(
-            state = state,
-            pageDialogOpen = screenModel.pageDialogOpen,
-            onPageSelected = screenModel::moveToPage,
-            onOpenPage = { openPage(context, state, it) },
-            onOpenPageDialog = { screenModel.pageDialogOpen = true },
-            onDismissPageDialog = { screenModel.pageDialogOpen = false },
-            navigateUp = navigator::pop,
-        )
+/**
+ * SY-specific file
+ */
+@Composable
+fun PagePreviewScreen(mangaId: Long) {
+    val viewModel = assistedMetroViewModel<PagePreviewViewModel, PagePreviewViewModel.Factory> {
+        create(mangaId = mangaId)
     }
+    val context = LocalContext.current
+    val state by viewModel.state.collectAsState()
+    val navigator = LocalNavigator.current
+    PagePreviewScreen(
+        state = state,
+        pageDialogOpen = viewModel.pageDialogOpen,
+        onPageSelected = viewModel::moveToPage,
+        onOpenPage = { openPage(context, state, it) },
+        onOpenPageDialog = { viewModel.pageDialogOpen = true },
+        onDismissPageDialog = { viewModel.pageDialogOpen = false },
+        navigateUp = navigator::pop,
+    )
+}
 
-    fun openPage(context: Context, state: PagePreviewState, page: Int) {
-        if (state !is PagePreviewState.Success) return
-        context.run {
-            startActivity(ReaderActivity.newIntent(this, state.manga.id, state.chapter.id, page))
-        }
+fun openPage(context: Context, state: PagePreviewState, preview: PagePreview) {
+    if (state !is PagePreviewState.Success) return
+    val chapter = preview.chapterUrl?.let { chapterUrl ->
+        state.chapters.find { it.url == chapterUrl }
+    } ?: state.chapters.minByOrNull { it.sourceOrder } ?: return
+    val page = (preview.chapterPage ?: preview.index) - 1
+    context.run {
+        startActivity(ReaderActivity.newIntent(this, state.manga.id, chapter.id, page))
     }
 }
